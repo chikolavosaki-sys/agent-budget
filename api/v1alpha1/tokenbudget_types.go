@@ -110,7 +110,3 @@ const (
 	ReasonApplied  = "Applied"  // the proxy enforces this budget
 	ReasonConflict = "Conflict" // an agent name or key is already used by another TokenBudget
 )
-
-func init() {
-	SchemeBuilder.Register(&TokenBudget{}, &TokenBudgetList{})
-}

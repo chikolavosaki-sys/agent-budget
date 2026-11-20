@@ -52,26 +52,54 @@ type Registry struct {
 
 // Load reads and checks an agents file.
 func Load(path string) (*Registry, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // the path comes from the operator's config, not from a request
+	f, err := ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read agents file: %w", err)
+		return nil, err
 	}
-	r, err := Parse(data)
+	r, err := FromFile(f)
 	if err != nil {
 		return nil, fmt.Errorf("agents file %s: %w", path, err)
 	}
 	return r, nil
 }
 
-// Parse checks the JSON of an agents file and builds a Registry. Unknown
-// fields are rejected, so a typo like "buget" is caught at start.
-func Parse(data []byte) (*Registry, error) {
+// ReadFile reads an agents file without checking its content.
+func ReadFile(path string) (File, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // the path comes from the operator's config, not from a request
+	if err != nil {
+		return File{}, fmt.Errorf("read agents file: %w", err)
+	}
+	f, err := Decode(data)
+	if err != nil {
+		return File{}, fmt.Errorf("agents file %s: %w", path, err)
+	}
+	return f, nil
+}
+
+// Decode turns JSON into a File. Unknown fields are rejected, so a typo like
+// "buget" is caught at start. It does not check the content; FromFile does.
+func Decode(data []byte) (File, error) {
 	var f File
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
-		return nil, fmt.Errorf("decode JSON: %w", err)
+		return File{}, fmt.Errorf("decode JSON: %w", err)
 	}
+	return f, nil
+}
+
+// Parse decodes and checks the JSON of an agents file and builds a Registry.
+func Parse(data []byte) (*Registry, error) {
+	f, err := Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	return FromFile(f)
+}
+
+// FromFile checks f and builds a Registry from it. The Kubernetes controller
+// uses it to build a Registry from TokenBudget objects instead of JSON.
+func FromFile(f File) (*Registry, error) {
 	if err := f.validate(); err != nil {
 		return nil, err
 	}
@@ -115,8 +143,9 @@ func NewKey() string {
 }
 
 // namePattern allows Kubernetes-style names: lowercase letters, digits, '-',
-// '.' and '_', starting and ending with a letter or digit, at most 63 chars.
-var namePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$`)
+// '.' and '_', starting and ending with a letter or digit, at most 63 chars,
+// optionally prefixed by a namespace and '/' (e.g. "payments/invoice-bot").
+var namePattern = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/)?[a-z0-9]([a-z0-9._-]{0,61}[a-z0-9])?$`)
 
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 

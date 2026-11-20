@@ -208,3 +208,86 @@ func fmtUsage(u Usage) string {
 	}
 	return fmt.Sprint(u.Name, u.Team, u.Used, s(u.Limit), s(u.Remaining))
 }
+
+func TestUpdateKeepsUsage(t *testing.T) {
+	m := testMeter(t)
+	m.Record("bot", 30) // bot is at its own limit of 30
+	if err := m.Allow("bot"); !errors.Is(err, ErrOverBudget) {
+		t.Fatalf("before update: %v, want ErrOverBudget", err)
+	}
+
+	// Raise bot's limit, drop "free", add "newbie".
+	err := m.Update(Config{
+		Teams: map[string]int64{"pay": 100, "search": 1000},
+		Agents: map[string]AgentBudget{
+			"bot":    {Team: "pay", Limit: ptr(60)},
+			"finder": {Team: "search"},
+			"newbie": {Team: "pay"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.Allow("bot"); err != nil {
+		t.Errorf("bot after raising its limit: %v", err)
+	}
+	if got := find(m.Snapshot().Agents, "bot").Used; got != 30 {
+		t.Errorf("bot used = %d after update, want 30 (usage must be kept)", got)
+	}
+	if got := find(m.Snapshot().Teams, "pay").Used; got != 30 {
+		t.Errorf("team used = %d after update, want 30", got)
+	}
+	if err := m.Allow("free"); !errors.Is(err, ErrUnknownAgent) {
+		t.Errorf("removed agent: %v, want ErrUnknownAgent", err)
+	}
+	if err := m.Allow("newbie"); err != nil {
+		t.Errorf("new agent: %v", err)
+	}
+}
+
+func TestUpdateWithBadConfigChangesNothing(t *testing.T) {
+	m := testMeter(t)
+	err := m.Update(Config{
+		Teams:  map[string]int64{"pay": 1},
+		Agents: map[string]AgentBudget{"bot": {Team: "nowhere"}},
+	})
+	if !errors.Is(err, ErrNoBudget) {
+		t.Fatalf("err = %v, want ErrNoBudget", err)
+	}
+	if err := m.Allow("finder"); err != nil {
+		t.Errorf("old config must still be active: %v", err)
+	}
+}
+
+// TestConcurrentUpdate changes the limits while requests are being counted.
+// Run with -race.
+func TestConcurrentUpdate(t *testing.T) {
+	m := testMeter(t)
+	cfgs := []Config{
+		{Teams: map[string]int64{"pay": 1 << 40}, Agents: map[string]AgentBudget{"bot": {Team: "pay"}}},
+		{Teams: map[string]int64{"pay": 1 << 40}, Agents: map[string]AgentBudget{"bot": {Team: "pay", Limit: ptr(1 << 40)}}},
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 1000 {
+			if err := m.Update(cfgs[i%2]); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	for range 10 {
+		wg.Go(func() {
+			for range 1000 {
+				_ = m.Allow("bot")
+				m.Record("bot", 1)
+				_ = m.Snapshot()
+			}
+		})
+	}
+	wg.Wait()
+	if got := find(m.Snapshot().Agents, "bot").Used; got != 10*1000 {
+		t.Errorf("bot used = %d, want %d (no update may lose tokens)", got, 10*1000)
+	}
+}

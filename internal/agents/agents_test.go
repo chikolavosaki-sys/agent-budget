@@ -47,6 +47,8 @@ func TestParse(t *testing.T) {
 		{name: "valid", json: validFile(agentJSON("bot", "pay", "lead", h1) + "," + agentJSON("finder", "search", "team-lead", h2))},
 		{name: "agent with own budget", json: validFile(`{"name":"bot","team":"pay","owner":"o","budget":10,"key_sha256":"` + h1 + `"}`)},
 		{name: "no agents", json: validFile("")},
+		{name: "namespaced names", json: `{"teams":[{"name":"ns1/pay","budget":1}],"agents":[` + agentJSON("ns1/bot", "ns1/pay", "o", h1) + `]}`},
+		{name: "two slashes", json: `{"teams":[{"name":"a/b/c","budget":1}],"agents":[]}`, wantErr: "lowercase"},
 		{name: "not JSON", json: `{`, wantErr: "decode JSON"},
 		{name: "typo in field", json: `{"teams":[{"name":"pay","buget":5}],"agents":[]}`, wantErr: "unknown field"},
 		{name: "bad team name", json: `{"teams":[{"name":"Pay Team","budget":1}],"agents":[]}`, wantErr: "lowercase"},

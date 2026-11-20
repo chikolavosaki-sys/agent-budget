@@ -53,11 +53,13 @@ type Snapshot struct {
 type Meter struct {
 	mu sync.Mutex
 
-	// Set once in New, never changed afterwards.
+	// Limits: replaced as a whole by Update.
 	teamLimit  map[string]int64
 	agentTeam  map[string]string
 	agentLimit map[string]int64 // only agents with their own budget
 
+	// Usage: never reset by Update, so a config change does not forget
+	// what was already spent.
 	teamUsed  map[string]int64
 	agentUsed map[string]int64
 }
@@ -65,25 +67,41 @@ type Meter struct {
 // New returns a Meter for cfg. Every agent's team must have a budget.
 func New(cfg Config) (*Meter, error) {
 	m := &Meter{
-		teamLimit:  make(map[string]int64, len(cfg.Teams)),
-		agentTeam:  make(map[string]string, len(cfg.Agents)),
-		agentLimit: make(map[string]int64),
-		teamUsed:   make(map[string]int64, len(cfg.Teams)),
-		agentUsed:  make(map[string]int64, len(cfg.Agents)),
+		teamUsed:  make(map[string]int64, len(cfg.Teams)),
+		agentUsed: make(map[string]int64, len(cfg.Agents)),
 	}
-	for team, limit := range cfg.Teams {
-		m.teamLimit[team] = limit
-	}
-	for agent, b := range cfg.Agents {
-		if _, ok := m.teamLimit[b.Team]; !ok {
-			return nil, fmt.Errorf("agent %q: team %q: %w", agent, b.Team, ErrNoBudget)
-		}
-		m.agentTeam[agent] = b.Team
-		if b.Limit != nil {
-			m.agentLimit[agent] = *b.Limit
-		}
+	if err := m.Update(cfg); err != nil {
+		return nil, err
 	}
 	return m, nil
+}
+
+// Update replaces all limits with the ones in cfg while the meter is in use.
+// Tokens already used are kept: an agent or team that stays in the config
+// continues from its current count. If cfg is invalid, nothing changes.
+func (m *Meter) Update(cfg Config) error {
+	// Build the new maps first, without the lock, so a bad config cannot
+	// leave the meter half-updated.
+	teamLimit := make(map[string]int64, len(cfg.Teams))
+	agentTeam := make(map[string]string, len(cfg.Agents))
+	agentLimit := make(map[string]int64)
+	for team, limit := range cfg.Teams {
+		teamLimit[team] = limit
+	}
+	for agent, b := range cfg.Agents {
+		if _, ok := teamLimit[b.Team]; !ok {
+			return fmt.Errorf("agent %q: team %q: %w", agent, b.Team, ErrNoBudget)
+		}
+		agentTeam[agent] = b.Team
+		if b.Limit != nil {
+			agentLimit[agent] = *b.Limit
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.teamLimit, m.agentTeam, m.agentLimit = teamLimit, agentTeam, agentLimit
+	return nil
 }
 
 // Allow reports whether agent may send another request. Both the agent's own

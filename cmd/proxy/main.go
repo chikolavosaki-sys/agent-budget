@@ -33,8 +33,8 @@ import (
 	"time"
 
 	"github.com/chikolavosaki-sys/agent-budget/internal/agents"
-	"github.com/chikolavosaki-sys/agent-budget/internal/meter"
 	"github.com/chikolavosaki-sys/agent-budget/internal/proxy"
+	"github.com/chikolavosaki-sys/agent-budget/internal/state"
 )
 
 func main() {
@@ -80,18 +80,18 @@ func run() error {
 			_, _ = io.WriteString(w, `{"error":{"message":"watch-only mode: AGENTS_FILE is empty"}}`+"\n")
 		})
 	} else {
-		registry, err := agents.Load(path)
+		f, err := agents.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		m, err := meter.New(meterConfig(registry))
-		if err != nil {
-			return fmt.Errorf("build meter: %w", err)
+		live := state.New()
+		if err := live.Apply(f); err != nil {
+			return fmt.Errorf("agents file %s: %w", path, err)
 		}
-		opts.Agents, opts.Budget = registry, m
-		mux.Handle("GET /budgets", budgetsHandler(m))
+		opts.Agents, opts.Budget = live, live
+		mux.Handle("GET /budgets", budgetsHandler(live))
 		logger.Info("agents loaded",
-			"teams", len(registry.Teams()), "agents", len(registry.Agents()),
+			"teams", len(f.Teams), "agents", len(f.Agents),
 			"upstream_key_set", opts.UpstreamKey != "")
 	}
 
@@ -137,28 +137,13 @@ func run() error {
 	return nil
 }
 
-// meterConfig turns the agents file into the limits the meter needs.
-func meterConfig(r *agents.Registry) meter.Config {
-	cfg := meter.Config{
-		Teams:  make(map[string]int64),
-		Agents: make(map[string]meter.AgentBudget),
-	}
-	for _, t := range r.Teams() {
-		cfg.Teams[t.Name] = t.Budget
-	}
-	for _, a := range r.Agents() {
-		cfg.Agents[a.Name] = meter.AgentBudget{Team: a.Team, Limit: a.Budget}
-	}
-	return cfg
-}
-
 // budgetsHandler shows every team's and agent's live usage as JSON.
-func budgetsHandler(m *meter.Meter) http.Handler {
+func budgetsHandler(s *state.State) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(m.Snapshot())
+		_ = enc.Encode(s.Snapshot())
 	})
 }
 

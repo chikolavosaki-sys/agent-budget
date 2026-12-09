@@ -12,6 +12,12 @@ Format:
 - Spike proposed: <one line> (accepted / not yet / rejected)
 ```
 
+## 2026-12-09 — Budget reservation in LLM gateways (LiteLLM, ai-runtime-platform)
+- Read: LiteLLM source via GitHub code search (`litellm/proxy/_types.py` field `disable_budget_reservation`, `litellm/proxy/auth/auth_utils.py`, `litellm/rust/crates/config/src/settings.rs`); https://github.com/BerriAI/litellm/issues/34732; https://github.com/BerriAI/litellm/pull/34742; https://dev.to/justrunme/reserve-before-you-run-a-budget-guard-for-llm-inference-on-kubernetes-52fm; https://dev.to/robat_das_3c6e956212f6408/llm-api-spending-limits-why-20-agents-under-budget-still-blow-the-cap-with-python-fix-121i
+- Core mechanism (plain words): check-then-count lets N parallel requests all pass the same check. The fix is to reserve the worst-case cost atomically at admission and settle to the real cost afterwards. LiteLLM does this by default (since v1.84.0) for key budgets; its session budgets still race. The hard part is leaks: a reservation that is never settled blocks good requests, so every exit path must settle, and shared stores need a TTL.
+- Ideas added: none new; IDEA-2 updated with prior art (reservation is not a differentiator by itself).
+- Spike proposed: in-memory Reserve/Settle in `internal/meter` after M3 (not yet)
+
 ## 2026-11-19 — OpenAI chat completions API (+ Ollama compatibility)
 - Read: https://github.com/openai/openai-openapi (`CompletionUsage`, `CreateChatCompletionStreamResponse`, `stream_options.include_usage`); https://docs.ollama.com/api/openai-compatibility
 - Core mechanism (plain words): a normal answer carries `usage.prompt_tokens` / `usage.completion_tokens`. A streamed answer carries usage only if the request sets `stream_options.include_usage`; then every chunk has `"usage": null` except one extra chunk with empty `choices` just before `[DONE]`. If the stream is interrupted, that chunk may never arrive. Ollama serves the same API on port 11434 and lists `include_usage` as supported.

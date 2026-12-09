@@ -48,14 +48,14 @@ Verify each one's current status before relying on it. Remove an entry once it h
 - Status: done (2026-11-19, D-006) — `internal/proxy/stream.go`
 
 ## IDEA-2: Hard limits with token reservation
-- Inspired by: M1 soft-limit overshoot (D-005); the same "authorize then capture" pattern card payments use.
+- Inspired by: M1 soft-limit overshoot (D-005); the same "authorize then capture" pattern card payments use. Raised again 2026-12-09: parallel retries all pass the check before any of them is counted.
 - The idea in one line: before forwarding, reserve the request's worst case (`max_tokens` + estimated prompt tokens); after the answer, replace the reservation with the real count.
 - How it works there (plain words + analogy): a hotel blocks ₹5000 on your card at check-in, then charges the real bill at check-out and releases the rest.
-- How it would work here: `Allow` becomes `Reserve(team, n)` that fails if `used + reserved + n > limit`; `Record` becomes `Settle(team, reserved, actual)`. Needs a rule for requests without `max_tokens`.
+- How it would work here: `Allow` becomes `Reserve(agent, n)` that fails if `used + reserved + n > limit` for the agent **and** its team (both checked and reserved under one lock); `Record` becomes `Settle(reservation, actual)`, always called (defer), also on errors and broken streams. Open rules: what to reserve when `max_tokens` is missing (default per budget, or the proxy sets `max_tokens`); what to charge when a stream breaks before its usage chunk (the reservation — fail closed); show `reserved` in `/budgets` and TokenBudget status. In M5 the same must work in shared storage (atomic script + TTL for reservations of crashed pods).
 - Impact / Effort / Learning (1–5 each): 4 / 3 / 5
-- Already solved elsewhere?: partly — payment systems and some rate limiters; not per agent for LLM tokens.
-- Concept learned: check-then-act, reservations, two-phase accounting
-- Status: new
+- Already solved elsewhere?: **yes, for per-key budgets** — LiteLLM proxy has done an "optimistic per-request budget reservation" by default since v1.84.0 (`general_settings.disable_budget_reservation`, default false; its own warning says leaked reservations can cause "phantom BudgetExceededError" responses). Its per-session budgets still have the race (issue https://github.com/BerriAI/litellm/issues/34732 open; fix PR #34742 closed unmerged). ai-runtime-platform v2.5.0 reserves per tenant/key on Kubernetes with Redis + TTL (https://dev.to/justrunme/reserve-before-you-run-a-budget-guard-for-llm-inference-on-kubernetes-52fm). So reservation itself is **not** our differentiator; we need it for correctness. What could be ours: reserving against agent and team at once, with reservations visible in TokenBudget status.
+- Concept learned: check-then-act race, reservations, two-phase accounting, leak handling
+- Status: new — verified prior art 2026-12-09; candidate right after M3
 
 ## IDEA-3: Reload the agents file without a restart
 - Inspired by: D-007 trade-off; Kubernetes controllers react to changes instead of restarting.

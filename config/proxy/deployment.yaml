@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-budget-proxy
+  labels:
+    app.kubernetes.io/name: agent-budget-proxy
+spec:
+  # Exactly one copy: token counters live in this pod's memory. Two copies
+  # would each count half the traffic (fixed in M5 with shared storage).
+  replicas: 1
+  # Recreate = stop the old pod before starting the new one, so two proxies
+  # never count at the same time during an update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-budget-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-budget-proxy
+    spec:
+      serviceAccountName: agent-budget-proxy # its RBAC lets it read TokenBudgets
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: proxy
+          image: agent-budget:dev
+          # The image is loaded into kind by `make kind-load`; never pull it.
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: BUDGET_SOURCE
+              value: kubernetes
+            - name: UPSTREAM_URL
+              value: http://fakellm:9090 # the demo LLM; point this at your provider
+            - name: LOG_FORMAT
+              value: json
+            # The real provider key comes from a Secret, never from this file.
+            # optional: the fake LLM needs no key, so the Secret may not exist.
+            - name: UPSTREAM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-budget-upstream
+                  key: api-key
+                  optional: true
+          ports:
+            - name: http
+              containerPort: 8080
+          # Readiness: send traffic only after the TokenBudgets are loaded.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+          # Liveness: restart the container if the process hangs.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

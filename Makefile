@@ -5,6 +5,11 @@ LOCALBIN := $(abspath $(BIN_DIR))
 GOLANGCI_LINT ?= golangci-lint
 # Agents file for `make run-proxy`. Override: make run-proxy AGENTS_FILE=my-agents.json
 AGENTS_FILE ?= examples/agents.json
+# Container image and local cluster used by the kind-* targets.
+IMG          ?= agent-budget:dev
+KIND_CLUSTER ?= agent-budget
+# Always talk to the kind cluster, never to whatever kubectl points at.
+KUBECTL_KIND  = $(KUBECTL) --context kind-$(KIND_CLUSTER)
 
 ## Tool versions (pinned so every machine gets the same result)
 KIND_VERSION             ?= v0.33.0
@@ -19,7 +24,8 @@ CONTROLLER_GEN := $(LOCALBIN)/controller-gen
 SETUP_ENVTEST  := $(LOCALBIN)/setup-envtest
 
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
-	generate manifests tools envtest-assets
+	generate manifests tools envtest-assets \
+	docker-build kind-up kind-down kind-load kind-deploy kind-undeploy demo
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -60,6 +66,33 @@ generate: $(CONTROLLER_GEN) ## Generate DeepCopy code for the API types
 manifests: $(CONTROLLER_GEN) ## Generate the CRD and RBAC YAML into config/
 	$(CONTROLLER_GEN) crd rbac:roleName=agent-budget-proxy paths="./..." \
 		output:crd:artifacts:config=config/crd output:rbac:artifacts:config=config/rbac
+
+## ---- Local Kubernetes (kind = Kubernetes in Docker) ----
+
+docker-build: ## Build the container image (proxy + fakellm)
+	docker build -t $(IMG) .
+
+kind-up: $(KIND) ## Create the local kind cluster (does nothing if it exists)
+	@$(KIND) get clusters | grep -qx '$(KIND_CLUSTER)' || $(KIND) create cluster --name $(KIND_CLUSTER)
+
+kind-down: $(KIND) ## Delete the local kind cluster
+	$(KIND) delete cluster --name $(KIND_CLUSTER)
+
+kind-load: $(KIND) docker-build ## Build the image and copy it into the kind cluster
+	$(KIND) load docker-image $(IMG) --name $(KIND_CLUSTER)
+
+kind-deploy: $(KUBECTL) ## Install the CRD, proxy and fake LLM into kind, then wait until ready
+	$(KUBECTL_KIND) apply -k config/default
+	@# Restart so pods use the image just loaded (the tag stays the same).
+	$(KUBECTL_KIND) -n agent-budget rollout restart deployment
+	$(KUBECTL_KIND) -n agent-budget rollout status deployment --timeout=120s
+
+kind-undeploy: $(KUBECTL) ## Remove everything kind-deploy installed
+	$(KUBECTL_KIND) delete -k config/default --ignore-not-found
+
+demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenBudgets, in one go
+	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
+	$(KUBECTL_KIND) get tokenbudgets
 
 ## ---- Tools (installed into bin/, never system-wide) ----
 

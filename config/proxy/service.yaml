@@ -1,0 +1,13 @@
+# A stable name and address for the proxy: agents call
+# http://agent-budget-proxy.agent-budget:8080/v1/chat/completions
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-budget-proxy
+spec:
+  selector:
+    app.kubernetes.io/name: agent-budget-proxy
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

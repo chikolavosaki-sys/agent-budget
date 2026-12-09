@@ -1,0 +1,15 @@
+# Demo install: the CRD, the proxy (with its RBAC) and the fake LLM, all in
+# the "agent-budget" namespace.
+#
+#   kubectl apply -k config/default
+#
+# For a real provider: change UPSTREAM_URL in config/proxy/deployment.yaml and
+# create the key Secret:
+#   kubectl -n agent-budget create secret generic agent-budget-upstream --from-literal=api-key=...
+namespace: agent-budget
+resources:
+  - namespace.yaml
+  - ../crd
+  - ../rbac
+  - ../proxy
+  - ../fakellm

@@ -1,0 +1,35 @@
+# Two teams with the demo keys from examples/agents.json:
+#   invoice-bot  ab-demo-invoice-bot
+#   refund-bot   ab-demo-refund-bot
+#   search-bot   ab-demo-search-bot
+# Demo keys only — make real ones with `proxy keygen`.
+#
+#   kubectl apply -f config/samples/tokenbudgets.yaml
+#   kubectl get tokenbudgets        # or: kubectl get tb
+apiVersion: budget.agentbudget.dev/v1alpha1
+kind: TokenBudget
+metadata:
+  name: payments
+  namespace: default
+spec:
+  limit: 100
+  agents:
+    - name: invoice-bot
+      owner: payments-lead
+      limit: 50
+      keySHA256: 0349141ca7bd879f04280c5d3e1a33f7038973866bb2830d50b8b2ed48c4bc6e
+    - name: refund-bot
+      owner: payments-lead
+      keySHA256: 0c898c368fc891e46cdf9138c99b9021148a0ab79af5ccf8ae7b702d9aa5aa44
+---
+apiVersion: budget.agentbudget.dev/v1alpha1
+kind: TokenBudget
+metadata:
+  name: search
+  namespace: default
+spec:
+  limit: 1000
+  agents:
+    - name: search-bot
+      owner: search-lead
+      keySHA256: 4e4df0e852f0cf61fc272ea6e659c95449b78c40c3e2f4f331732455620dd7b4

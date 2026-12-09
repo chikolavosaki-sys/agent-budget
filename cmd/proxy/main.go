@@ -13,9 +13,16 @@
 //	UPSTREAM_URL      LLM provider base URL  (default "http://localhost:11434", Ollama)
 //	UPSTREAM_API_KEY  real provider key, sent instead of the agent's virtual key
 //	                  (empty = no Authorization sent, fine for Ollama / fakellm)
+//	BUDGET_SOURCE     "kubernetes" = read teams, agents and key hashes from
+//	                  TokenBudget objects and keep them in sync while running
+//	                  (empty = use AGENTS_FILE)
 //	AGENTS_FILE       JSON file with teams, agents and key hashes
-//	                  (empty = watch-only: no keys checked, nothing blocked)
+//	                  (empty, and no BUDGET_SOURCE = watch-only: no keys checked,
+//	                  nothing blocked)
 //	LOG_FORMAT        "text" or "json"       (default "text")
+//
+// Endpoints besides the proxied API: GET /healthz (the process is alive),
+// GET /readyz (503 until a budget config is loaded), GET /budgets (usage).
 package main
 
 import (
@@ -32,10 +39,40 @@ import (
 	"syscall"
 	"time"
 
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+
 	"github.com/chikolavosaki-sys/agent-budget/internal/agents"
 	"github.com/chikolavosaki-sys/agent-budget/internal/proxy"
 	"github.com/chikolavosaki-sys/agent-budget/internal/state"
 )
+
+// mode is where the proxy gets its teams, agents and budgets from.
+type mode int
+
+const (
+	modeWatchOnly  mode = iota // no config: count tokens, check and block nothing
+	modeFile                   // AGENTS_FILE, read once at start
+	modeKubernetes             // TokenBudget objects, kept in sync while running
+)
+
+// chooseMode turns BUDGET_SOURCE and AGENTS_FILE into a mode. Setting both is
+// an error: two sources of truth would silently disagree.
+func chooseMode(budgetSource, agentsFile string) (mode, error) {
+	switch budgetSource {
+	case "kubernetes":
+		if agentsFile != "" {
+			return 0, errors.New("set BUDGET_SOURCE=kubernetes or AGENTS_FILE, not both")
+		}
+		return modeKubernetes, nil
+	case "":
+		if agentsFile == "" {
+			return modeWatchOnly, nil
+		}
+		return modeFile, nil
+	default:
+		return 0, fmt.Errorf(`BUDGET_SOURCE must be "kubernetes" or empty, got %q`, budgetSource)
+	}
+}
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "keygen" {
@@ -66,20 +103,31 @@ func run() error {
 		return err
 	}
 
+	md, err := chooseMode(os.Getenv("BUDGET_SOURCE"), os.Getenv("AGENTS_FILE"))
+	if err != nil {
+		return err
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 
 	opts := proxy.Options{Logger: logger, UpstreamKey: os.Getenv("UPSTREAM_API_KEY")}
-	if path := os.Getenv("AGENTS_FILE"); path == "" {
-		logger.Warn("AGENTS_FILE is empty: watch-only mode, no keys checked, no request blocked")
+	ready := func() bool { return true } // file and watch-only modes are ready at once
+	var mgr manager.Manager              // set only in Kubernetes mode
+
+	switch md {
+	case modeWatchOnly:
+		logger.Warn("no AGENTS_FILE and no BUDGET_SOURCE: watch-only mode, no keys checked, no request blocked")
 		mux.HandleFunc("GET /budgets", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `{"error":{"message":"watch-only mode: AGENTS_FILE is empty"}}`+"\n")
+			_, _ = io.WriteString(w, `{"error":{"message":"watch-only mode: no budgets configured"}}`+"\n")
 		})
-	} else {
+
+	case modeFile:
+		path := os.Getenv("AGENTS_FILE")
 		f, err := agents.ReadFile(path)
 		if err != nil {
 			return err
@@ -93,7 +141,21 @@ func run() error {
 		logger.Info("agents loaded",
 			"teams", len(f.Teams), "agents", len(f.Agents),
 			"upstream_key_set", opts.UpstreamKey != "")
+
+	case modeKubernetes:
+		// Starts empty: every key gets 401 (fail closed) and /readyz says 503
+		// until the controller has applied the TokenBudgets once.
+		live := state.New()
+		if mgr, err = newKubernetesManager(logger, live); err != nil {
+			return err
+		}
+		opts.Agents, opts.Budget = live, live
+		ready = live.Ready
+		mux.Handle("GET /budgets", budgetsHandler(live))
+		logger.Info("budgets come from TokenBudget objects in Kubernetes",
+			"upstream_key_set", opts.UpstreamKey != "")
 	}
+	mux.Handle("GET /readyz", readyHandler(ready))
 
 	p, err := proxy.New(upstream, opts)
 	if err != nil {
@@ -118,23 +180,60 @@ func run() error {
 		serveErr <- srv.ListenAndServe()
 	}()
 
+	// In Kubernetes mode the controller runs in this same process, next to the
+	// HTTP server, so both use the same State: one set of limits and counters.
+	mgrErr := make(chan error, 1)
+	mgrRunning := mgr != nil
+	if mgrRunning {
+		go func() { mgrErr <- mgr.Start(ctx) }()
+	}
+
+	// Wait until something ends: a signal, the server, or the controller.
+	var runErr error
 	select {
+	case <-ctx.Done():
 	case err := <-serveErr:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("serve: %w", err)
+			runErr = fmt.Errorf("serve: %w", err)
 		}
-		return nil
-	case <-ctx.Done():
+	case err := <-mgrErr:
+		// The manager only returns early when something is broken. Without it
+		// the budgets would silently stop following the cluster, so we stop
+		// the whole proxy and let Kubernetes restart the pod.
+		mgrRunning = false
+		if err == nil {
+			err = errors.New("stopped unexpectedly")
+		}
+		runErr = fmt.Errorf("controller: %w", err)
 	}
+	stop() // cancels ctx, which also tells the manager to stop
 
 	// Graceful shutdown: stop taking new requests, let running ones finish.
 	logger.Info("shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+		runErr = errors.Join(runErr, fmt.Errorf("shutdown: %w", err))
 	}
-	return nil
+	if mgrRunning {
+		if err := <-mgrErr; err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("controller: %w", err))
+		}
+	}
+	return runErr
+}
+
+// readyHandler answers Kubernetes' readiness probe: 503 until the proxy has a
+// budget config, so no traffic is sent to a pod that would refuse every key.
+func readyHandler(ready func() bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "not ready: no budget config loaded yet\n")
+			return
+		}
+		_, _ = io.WriteString(w, "ok\n")
+	})
 }
 
 // budgetsHandler shows every team's and agent's live usage as JSON.

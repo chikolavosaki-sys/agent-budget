@@ -1,0 +1,22 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: agent-budget-proxy
+rules:
+- apiGroups:
+  - budget.agentbudget.dev
+  resources:
+  - tokenbudgets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - budget.agentbudget.dev
+  resources:
+  - tokenbudgets/status
+  verbs:
+  - get
+  - patch
+  - update

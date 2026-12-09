@@ -1,0 +1,8 @@
+# Allowlist: send only what the build needs to Docker. Everything else —
+# .git, bin/, .env files, local notes — never enters the build.
+*
+!go.mod
+!go.sum
+!api/
+!cmd/
+!internal/

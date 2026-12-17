@@ -13,6 +13,17 @@ Format:
 - Status: accepted | superseded by D-<n>
 ```
 
+## D-008: M3 budgets in Kubernetes — TokenBudget CRD, controller inside the proxy (2026-12-17)
+- Context: M2 read budgets from a JSON file and needed a restart to change them. M3 must make a budget a Kubernetes object, so that editing the YAML changes the live limit.
+- Options considered:
+  - Where the controller runs: a separate manager pod that pushes limits to the proxy over HTTP / inside the proxy process, sharing memory. → **inside the proxy**.
+  - What one object holds: one object per agent / one `TokenBudget` per team that lists its agents. → **one per team**.
+  - How to reconcile: one reconcile per object / one reconcile that rebuilds the whole config from all objects. → **whole config, one key**.
+  - Two objects claim the same agent name or key: merge / reject the newer one. → **reject, all-or-nothing**.
+- Decision: a namespaced `TokenBudget` CRD (`budget.agentbudget.dev/v1alpha1`, short name `tb`) holds a team limit and its agents (name, required owner, optional own limit, `keySHA256`). With `BUDGET_SOURCE=kubernetes` the proxy runs a controller-runtime manager. Every change to any TokenBudget rebuilds the whole config with `BuildPlan` and swaps it in atomically; usage counters are kept when limits change. Team and agent IDs are `namespace/name`. A TokenBudget that conflicts with another is not applied at all (its agents get 401) and gets `Ready=False, reason Conflict`; the winner is the one already enforced, then the older one, then name order. Usage is written back to `status` every 15 s. `/readyz` returns 503 until the first config is loaded. Deployed with 1 replica and the `Recreate` strategy.
+- Why: one process means no network hop and no second copy of the config to keep in sync — the hot path stays a map lookup. A full rebuild is simple, idempotent and makes cross-object conflicts easy to detect; it is cheap: one loop over objects in memory. All-or-nothing plus "enforced wins" means a bad new object can never break a working budget. Trade-offs we accept: the controller and the proxy scale together; counters still reset on restart (M5); two replicas would each count separately and both write status, so we pin 1 replica until M5; the API group `agentbudget.dev` is a placeholder domain we do not own.
+- Status: accepted
+
 ## D-007: M2 identity — a virtual key per agent, agents file with key hashes (2026-11-20)
 - Context: with M1's `X-Budget-Team` header any agent could claim any team. M2 must know *which agent* calls, its team and its owner, and enforce per-agent budgets.
 - Options considered: trusted header (`X-Agent-Id`) / virtual key per agent / Kubernetes service account token.

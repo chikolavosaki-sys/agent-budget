@@ -1,6 +1,6 @@
 # Getting started
 
-This guide runs agent-budget three ways. Start with **Option A** — it needs nothing but Go.
+This guide runs agent-budget four ways. Start with **Option A** — it needs nothing but Go. **Option D** runs it on Kubernetes.
 
 ## Prerequisites
 
@@ -99,6 +99,74 @@ Neither key is ever logged. Keep the real key in an environment variable (or a K
 
 ---
 
+## Option D — on Kubernetes with kind (budgets as YAML)
+
+Here budgets are not a file: each team is a `TokenBudget` object in Kubernetes, and editing it changes the live limit — no restart.
+
+**Needs:** [Docker](https://docs.docker.com/get-docker/) running. `make` downloads `kind` and `kubectl` into `bin/` itself.
+
+```bash
+make demo
+```
+
+This one command:
+
+1. `kind-up` — creates a cluster called `agent-budget` (skipped if it exists)
+2. `kind-load` — builds the image `agent-budget:dev` and copies it into the cluster
+3. `kind-deploy` — installs the CRD, RBAC, the proxy and the fake LLM in namespace `agent-budget`, and waits until both pods are ready
+4. applies `config/samples/tokenbudgets.yaml` — the same teams and demo keys as Option A
+
+```text
+NAME       LIMIT   USED   REMAINING   READY   AGE
+payments   100     0      100         True    2s
+search     1000    0      1000        True    2s
+```
+
+Open a tunnel from your laptop to the proxy (keep this terminal open):
+
+```bash
+./bin/kubectl --context kind-agent-budget -n agent-budget port-forward svc/agent-budget-proxy 8080:8080
+```
+
+In another terminal, call it exactly like in Option A:
+
+```bash
+curl -s localhost:8080/v1/chat/completions \
+  -H 'Authorization: Bearer ab-demo-invoice-bot' \
+  -d '{"model":"demo","messages":[{"role":"user","content":"Explain Kubernetes in one line please, simply."}]}'
+```
+
+### Change the limit live
+
+```bash
+K="./bin/kubectl --context kind-agent-budget"
+$K patch tb payments --type merge -p '{"spec":{"limit":20}}'   # below the 22 tokens just used
+$K get tb                                                       # USED stays, READY stays True
+```
+
+The next request from `invoice-bot` or `refund-bot` gets `429`. Raise the limit again (`"limit":1000`) and they work again — same pod, no restart, usage kept. You can also edit the YAML file and run `$K apply -f config/samples/tokenbudgets.yaml`.
+
+`USED` in `kubectl get tb` is refreshed every 15 seconds; `curl localhost:8080/budgets` is always live. In Kubernetes mode, names include the namespace: team `default/payments`, agent `default/invoice-bot`.
+
+### What Kubernetes checks for you
+
+The CRD has rules, so a bad TokenBudget is refused before the proxy ever sees it — for example a missing `owner`, a negative `limit` or a `keySHA256` that is not 64 hex characters. `kubectl apply` prints every problem.
+
+If two TokenBudgets use the same agent name (in one namespace) or the same key, the newer one is **not applied** and shows `READY False`:
+
+```bash
+$K describe tb <name>     # Conditions: Ready False, reason Conflict, and which agent or key clashes
+```
+
+### Clean up
+
+```bash
+make kind-undeploy   # remove the proxy, fake LLM and CRD (keeps the cluster)
+make kind-down       # delete the whole cluster
+```
+
+---
+
 ## Agents, keys and budgets
 
 ### The agents file
@@ -133,7 +201,7 @@ All agents and teams live in one JSON file ([`examples/agents.json`](../examples
 | `agents[].budget` | no | The agent's own limit. Leave it out to use only the team budget |
 | `agents[].key_sha256` | yes | SHA-256 of the agent's virtual key (from `make keygen`) |
 
-Budgets count **input + output tokens** for the lifetime of the proxy process. Changing the file needs a restart.
+Budgets count **input + output tokens** for the lifetime of the proxy process. Changing the file needs a restart — on Kubernetes (Option D) edits are live.
 
 If anything is wrong (typo in a field name, unknown team, missing owner, two agents with the same key), the proxy refuses to start and lists **every** problem at once:
 

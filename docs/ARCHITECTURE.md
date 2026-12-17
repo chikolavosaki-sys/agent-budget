@@ -2,15 +2,15 @@
 
 ## The big picture
 
-agent-budget will grow into four parts. Today the **proxy**, an in-memory **meter** and an **agent registry** exist (M0 – M2).
+agent-budget will grow into four parts. Today the **proxy**, an in-memory **meter**, an **agent registry** and the **controller** exist (M0 – M3).
 
 ```mermaid
 flowchart TB
-    subgraph K8s["Kubernetes cluster (later milestones)"]
+    subgraph K8s["Kubernetes cluster"]
         Agents["🤖 AI agents<br/>(kagent)"]
         Proxy["🛡️ Proxy — enforce<br/>M0 ✅ forward + log<br/>M1 ✅ block with 429<br/>M2 ✅ virtual key → agent"]
         Meter["🧮 Meter — account<br/>M2 ✅ per agent + per team<br/>M5 ⬜ durable"]
-        Ctrl["⚙️ Controller — configure<br/>M3 ⬜ TokenBudget CRD"]
+        Ctrl["⚙️ Controller — configure<br/>M3 ✅ TokenBudget CRD"]
         Tel["📈 Telemetry — explain<br/>M4 ⬜ OTel → Jaeger / Prometheus"]
     end
     LLM["🧠 LLM provider"]
@@ -46,6 +46,7 @@ The operating system delivers it over a **TCP connection** to the process listen
 The server's router (`http.ServeMux`) looks at the path:
 
 - `GET /healthz` → answer `ok` (used by Kubernetes to check the proxy is alive)
+- `GET /readyz` → `503` until a budget config is loaded, then `ok` (Kubernetes sends traffic only when ready)
 - `GET /budgets` → live usage per team and per agent as JSON
 - everything else → `proxy.ServeHTTP`
 
@@ -257,6 +258,49 @@ This is the classic **check-then-act** problem. It is accepted for now (D-005). 
 
 ---
 
+## Budgets from Kubernetes (M3)
+
+With `BUDGET_SOURCE=kubernetes` the proxy reads no file. A **controller** runs inside the same process and turns `TokenBudget` objects into the live config. Why inside, and not a separate pod: [D-008](DECISIONS.md).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant You
+    participant API as Kubernetes API server
+    participant C as Controller (inside the proxy)
+    participant S as State (inside the proxy)
+    participant Agent
+    You->>API: kubectl apply / patch TokenBudget
+    Note over API: schema check, store in etcd, generation + 1
+    API-->>C: watch event: spec changed
+    C->>C: list all TokenBudgets (local cache)<br/>BuildPlan → one config + conflicts
+    C->>S: Apply(config)
+    Agent->>S: next request already sees the new limit
+    C->>API: write status: used, remaining, Ready
+```
+
+Step by step (`internal/controller`, `internal/state`):
+
+1. **You change the YAML.** The API server checks it against the CRD schema (owner required, limit ≥ 0, key = 64 hex characters), stores it in etcd and adds 1 to `metadata.generation`. A bad object stops here — the proxy never sees it.
+2. **The controller hears it.** controller-runtime keeps a long-lived *watch* connection and a local cache of all TokenBudgets. Only **spec** changes wake the controller (`GenerationChangedPredicate`); its own status writes do not, so it cannot loop on itself.
+3. **One work item for everything.** Every event, from any TokenBudget, becomes the same item: `all-token-budgets`. The work queue drops duplicates, so many edits at once collapse into very few reconciles.
+4. **Build the whole config.** `BuildPlan` is a pure function: all TokenBudgets in → one config out. Team IDs are `namespace/name`. If two TokenBudgets claim the same agent name (in a namespace) or the same key, the loser is left out **completely**; the winner is the one already enforced, then the older one, then name order.
+5. **Swap it in.** If the config differs from the last one, `State.Apply` validates it and changes two things, in this order:
+
+   ```go
+   s.meter.Update(MeterConfig(reg)) // 1. new limits; tokens already used are kept
+   s.registry.Store(reg)            // 2. new keys, swapped in one step (atomic.Pointer)
+   ```
+
+   Limits go first so a **new** agent's key only starts working once the meter knows it. A **removed** agent may be refused a moment before its key disappears — the safe direction (fail closed). Requests never call Kubernetes: finding the agent and checking its budget both happen in the proxy's own memory.
+6. **Write the status back.** For every TokenBudget the controller computes the status it should have (used, remaining, per-agent usage, `Ready`) and writes it **only if it changed**. Then it asks to run again in 15 s, so `kubectl get tb` keeps showing fresh usage.
+
+**At start-up**, the state is empty: every key gets `401` and `/readyz` answers `503`, so Kubernetes sends no traffic yet. The controller sends itself one extra event at start, so even a cluster with no TokenBudgets yields an (empty) config and the proxy becomes ready.
+
+**If the API server goes away** after start, the proxy keeps enforcing the last config it loaded; only new edits wait (by design, not yet tested on kind). This is the *control plane / data plane* split: the control plane being slow or down must not stop requests.
+
+---
+
 ## Failure cases
 
 | What goes wrong | What the agent sees | What the proxy logs |
@@ -271,11 +315,17 @@ This is the classic **check-then-act** problem. It is accepted for now (D-005). 
 | Missing or unknown virtual key | `401` `invalid_api_key` | `WARN request rejected` (key not logged) |
 | Agent or team over budget | `429` `budget_exceeded` | `WARN request blocked` |
 | Agents file is broken | proxy does not start | every problem listed at once |
+| Invalid TokenBudget YAML | — | nothing: `kubectl apply` refuses it, it never reaches the proxy |
+| Two TokenBudgets claim the same agent or key | the loser's agents get `401` | `conflicts=1` in `applied TokenBudgets to the proxy`; `kubectl get tb` shows `READY False` |
+| Proxy started, budgets not loaded yet | `401`; `/readyz` is `503`, so Kubernetes sends no traffic | `WARN request rejected` |
+| Kubernetes API server unreachable after start | nothing changes; last budgets still enforced (by design, not yet tested on kind) | controller errors, retried |
+| Controller stops unexpectedly | proxy shuts down; Kubernetes restarts the pod | an error starting with `controller:` |
 
 ## Shutdown
 
 `signal.NotifyContext` turns **Ctrl+C** (`SIGINT`) or a Kubernetes pod stop (`SIGTERM`) into a cancelled context.
 `srv.Shutdown` then stops accepting new connections and waits up to 15 s for running requests to finish — so no agent gets cut off mid-answer.
+In Kubernetes mode the same signal also stops the controller, and the proxy waits for both before it exits.
 
 ## Testing strategy
 
@@ -309,6 +359,12 @@ flowchart LR
 | `TestConcurrentRecord` | 100 goroutines × 1000 updates, no lost updates |
 | `TestParse` (table), `TestLookup` | agents file validation (typos, missing owner, shared keys…) and key → agent |
 | `TestExampleFileIsValid` | `examples/agents.json` loads and the demo keys in the docs really work |
+| `TestEmptyStateFailsClosed` | before any config, every key is refused |
+| `TestApply`, `TestApplyInvalidKeepsOldConfig`, `TestUpdateKeepsUsage` | a new config keeps the tokens used; a bad config changes nothing |
+| `TestConcurrentApply`, `TestConcurrentUpdate` | config and limits change hundreds of times while workers count tokens: no race, no lost tokens |
+| `TestBuildPlan` (table) | conflict rules: enforced wins, older wins, name order, all-or-nothing, objects being deleted are ignored |
+| `TestControllerWithEnvtest` | a real API server: create → keys work, usage in status, lower the limit → blocked, conflict, invalid object rejected, delete → keys gone |
+| `TestChooseMode` (table), `TestReadyHandler` | `BUDGET_SOURCE` / `AGENTS_FILE` combinations; `/readyz` 503 then 200 |
 
 All tests run with Go's **race detector** (`go test -race`).
 

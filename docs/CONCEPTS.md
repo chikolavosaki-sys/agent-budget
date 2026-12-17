@@ -117,17 +117,65 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 **Linter (golangci-lint)** — A tool that reads code without running it and points out bugs and style problems.
 *Analogy:* a strict teacher checking your answer sheet before submission.
 
-## Kubernetes (coming in later milestones)
+## Kubernetes (M3)
 
 **Kubernetes** — Software that runs and manages many containers across many machines.
 *Analogy:* a hostel warden who assigns rooms, restarts anyone who falls sick, and keeps the head-count right.
 
-**CRD (Custom Resource Definition)** — A way to teach Kubernetes a new kind of object. We will add `TokenBudget`, so a budget is just YAML.
+**Container image (Docker image)** — A packed box with our program and everything it needs, so it runs the same on any machine. Ours is built by the `Dockerfile`.
+*Analogy:* a tiffin box — packed once at home, opened anywhere.
 
-**Controller / reconcile loop** — A program that keeps comparing "what YAML says" with "what is real" and fixes the difference, again and again.
+**Multi-stage build / distroless** — The Dockerfile builds the code in a big image that has Go, then copies only the finished binary into a tiny image with no shell and no package manager (`distroless`). Less inside means less to attack; our image is about 59 MB.
+*Analogy:* you cook in a full kitchen, but carry only the tiffin to college.
+
+**Pod** — The smallest thing Kubernetes runs: one or more containers that live and die together. Our proxy runs in one pod.
+
+**Deployment** — Tells Kubernetes "keep N copies of this pod running". If the pod crashes, a new one is started.
+*Analogy:* the warden's rule "room 12 always has one student" — if one leaves, another is put in.
+
+**Service** — A fixed name and address in front of pods, because pods come and go with new IPs. The proxy reaches the fake LLM at `http://fakellm:9090` through a Service (this is *service discovery* via DNS).
+*Analogy:* the hostel reception number — it stays the same even when the person on duty changes.
+
+**Namespace** — A folder inside the cluster that keeps objects apart. Our pods run in `agent-budget`; TokenBudgets can live in any namespace, so team IDs look like `default/payments`.
+
+**CRD (Custom Resource Definition)** — Teaches Kubernetes a new kind of object. We added `TokenBudget`, so a budget is just YAML and `kubectl get tb` works like `kubectl get pods`.
+*Analogy:* adding a new form to the college office — once the form exists, anyone can fill one in.
+
+**Spec vs. status** — `spec` is what *you* want ("limit 100"); `status` is what the system *reports* ("used 44, Ready=True"). You write spec; the controller writes status (through the separate *status subresource*, so the two never overwrite each other).
+*Analogy:* the order you write on the slip vs. the "served / pending" stamp the counter puts on it.
+
+**Controller / reconcile loop** — A program that keeps comparing "what the YAML says" with "what is real" and fixes the difference, again and again. Ours rebuilds the proxy's whole budget config from all TokenBudgets on every change.
 *Analogy:* a thermostat — set 24 °C, it keeps checking and adjusting.
 
-**kind** — "Kubernetes in Docker": a full cluster on your laptop, free.
+**Idempotent** — Doing it twice gives the same result as doing it once. A reconcile may run many times for one change, so it must be idempotent.
+*Analogy:* pressing the lift button five times still brings one lift.
+
+**Condition** — A standard status line with a type, True/False and a reason. Ours is `Ready`: `True / Applied` when the proxy enforces the budget, `False / Conflict` when another TokenBudget already uses an agent name or key.
+
+**Generation / observedGeneration** — Kubernetes adds 1 to `metadata.generation` every time the spec changes. The controller copies the number it has applied into `status.observedGeneration`, so you can see whether your latest edit is live.
+
+**Atomic swap** — The new config is built on the side and then put in place in one step (`atomic.Pointer`), so a request sees either the whole old config or the whole new one, never half of each.
+*Analogy:* changing the menu board by hanging a new board, not by rubbing out one line at a time while people are reading.
+
+**ServiceAccount and RBAC** — A ServiceAccount is the identity of a pod; RBAC (role-based access control) lists what that identity may do. Our proxy may only read TokenBudgets and update their status — nothing else (*least privilege*).
+*Analogy:* the canteen staff's ID card opens the store room, not the principal's office.
+
+**Liveness vs. readiness probe** — Kubernetes calls `/healthz` to ask "are you alive?" (no → restart the pod) and `/readyz` to ask "may I send you traffic?" (no → wait). Our `/readyz` says no until the first budget config is loaded, so no request is refused just because the proxy has not read the budgets yet.
+*Analogy:* a shop that is open (alive) but still arranging the shelves (not ready).
+
+**Control plane vs. data plane** — The control plane *decides* (Kubernetes API, our controller); the data plane *does the work* on every request (the proxy). A slow control plane must never slow down requests.
+*Analogy:* the timetable office vs. the trains.
+
+**kind** — "Kubernetes in Docker": a full cluster on your laptop, free. `make demo` starts one.
+
+**kustomize** — Builds the full set of YAML from small pieces (`config/default` pulls in CRD, RBAC, proxy and fakellm). Built into `kubectl apply -k`.
+
+**envtest** — Starts a real Kubernetes API server and etcd (its database) inside a test, without any nodes or pods. Our controller test uses it, so it checks real API behaviour quickly.
+*Analogy:* practising driving in an empty ground — real car, no traffic.
+
+**Flaky test** — A test that passes most times and fails sometimes for no code change. Ours failed when the laptop was very busy: the API server said *healthy* before it accepted our login, so installing the CRD got a `401`. The fix retries the start up to 3 times and logs each attempt.
+
+## Coming in later milestones
 
 **OpenTelemetry, Jaeger, Prometheus, Grafana** — Standard tools for traces (the story of one request), metrics (numbers over time) and dashboards (charts).
 

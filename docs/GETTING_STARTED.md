@@ -167,6 +167,45 @@ make kind-down       # delete the whole cluster
 
 ---
 
+## Option E — see it (Prometheus, Jaeger and Grafana)
+
+Same as Option D, plus three tools that **explain** the spend. They never block anything: budgets are enforced by the proxy alone ([D-001](DECISIONS.md)).
+
+| Tool | What it shows | Where |
+|---|---|---|
+| **Prometheus** | numbers over time, read from the proxy's `GET /metrics` every 5 s | http://localhost:9091 |
+| **Jaeger** | one trace per LLM call: agent, team, model, tokens, how long it took | http://localhost:16686 |
+| **Grafana** | the dashboard *agent-budget: token spend* | http://localhost:3000 |
+
+**Needs:** Docker running, and a few minutes the first time (the cluster downloads the three images).
+
+```bash
+make demo-observe   # like `make demo`, but installs config/observability
+make kind-ports     # keep this terminal open; Ctrl+C closes all four tunnels
+```
+
+`kind-ports` opens the proxy on `localhost:8080` too. In another terminal, send a few requests as in Option A — run this 5 times:
+
+```bash
+curl -s localhost:8080/v1/chat/completions \
+  -H 'Authorization: Bearer ab-demo-invoice-bot' \
+  -d '{"model":"demo","messages":[{"role":"user","content":"Explain Kubernetes in one line please, simply."}]}'
+```
+
+The fifth is blocked (`429`). Now look:
+
+- **Grafana** (http://localhost:3000) opens on the dashboard: tokens by team, tokens by agent, requests blocked (`429`) by agent, and two graphs (tokens per minute by agent, blocked requests per minute by team). It refreshes every 10 s. You can view without logging in; the admin login is Grafana's default `admin` / `admin`.
+- **Jaeger** (http://localhost:16686): pick service **agent-budget-proxy** → *Find Traces*. Each call is one span named `chat` with `gen_ai.agent.name`, `agentbudget.team`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`. Calls refused with `401` or `429` have no span: the LLM was never called.
+- **Raw metrics**: `curl -s localhost:8080/metrics | grep gen_ai`.
+
+The bars count **since the proxy started**, exactly like the budgets: restarting the proxy resets both (until M5).
+
+**Without Kubernetes:** `GET /metrics` always works. For traces, start the proxy with `OTEL_EXPORTER_OTLP_ENDPOINT` set to any OTLP/HTTP collector (for example a Jaeger you run yourself, port `4318`). If the collector is down, requests still work; the proxy logs a `WARN` and drops the traces.
+
+Clean up as in Option D, but name the folder: `make kind-undeploy DEPLOY_DIR=config/observability`.
+
+---
+
 ## Agents, keys and budgets
 
 ### The agents file
@@ -275,6 +314,8 @@ watch -n1 curl -s localhost:8080/budgets
 
 Agents without their own budget show only `used`.
 
+For charts over time, see [Option E](#option-e--see-it-prometheus-jaeger-and-grafana).
+
 ## Streaming
 
 Add `"stream": true` and use `curl -N` (no buffering) to watch the words arrive one by one:
@@ -337,3 +378,8 @@ LOG_FORMAT=json UPSTREAM_URL=http://localhost:9090 ./bin/proxy
 | `400 invalid_request` about `stream_options` | `stream_options` must be a JSON object, e.g. `{"include_usage":true}`. |
 | Provider rejects `stream_options` | Some older OpenAI-compatible servers do not know this field. Use a newer version, or don't stream. |
 | `GET /budgets` returns 404 `watch-only mode` | `AGENTS_FILE` is empty — there are no budgets to show. |
+| `docker: command not found` (WSL) | Docker Desktop is not running, or its WSL integration is off. Start Docker Desktop and open a new terminal. |
+| `make demo-observe` times out waiting for `grafana` | The cluster is still downloading the Grafana image the first time. Check with `./bin/kubectl --context kind-agent-budget -n agent-budget get pods`, then run `make kind-deploy DEPLOY_DIR=config/observability` again. |
+| No `agent-budget-proxy` service in Jaeger | Traces are off: the proxy log says `msg=tracing enabled=false` when `OTEL_EXPORTER_OTLP_ENDPOINT` is empty. Spans are sent in batches, so wait about 5 s after a request. |
+| `WARN telemetry export failed` or `could not send the last traces` | The proxy cannot reach the collector. Requests are not affected; check the endpoint URL and that Jaeger is running. |
+| A Grafana panel says *No data* | No request has been made since the proxy started, or Prometheus has not read `/metrics` yet (every 5 s). "Requests blocked" stays empty until a `429` happens. |

@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/chikolavosaki-sys/agent-budget/actions/workflows/ci.yml/badge.svg)](https://github.com/chikolavosaki-sys/agent-budget/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
-![Milestone](https://img.shields.io/badge/milestone-M3%20Budgets%20in%20Kubernetes-blueviolet)
+![Milestone](https://img.shields.io/badge/milestone-M4%20See%20it-blueviolet)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Docs](#-documentation) · [Roadmap](#-roadmap)
@@ -24,7 +24,7 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 
 > Think of it like the **canteen counter**: you don't walk into the kitchen; you order at the counter. The counter person passes your order on, brings the food back, and writes in a register who ate what. agent-budget is that counter for LLM calls.
 
-## ✨ What works today (M0 – M3)
+## ✨ What works today (M0 – M4)
 
 - ✅ Forwards any **OpenAI-compatible** request (`/v1/chat/completions`) to a provider — OpenAI, Ollama, or anything that speaks the same API
 - ✅ Reads `usage.prompt_tokens` / `usage.completion_tokens` from each response and logs them
@@ -39,6 +39,9 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 - ✅ **Live usage** per team and per agent at `GET /budgets`
 - ✅ **Budgets as Kubernetes objects**: one `TokenBudget` per team; change the YAML and the live limit changes, with no restart and usage kept
 - ✅ **Usage in `kubectl get tb`**: used, remaining and Ready, refreshed every 15 s
+- ✅ **Metrics for Prometheus** at `GET /metrics`: input/output tokens per agent and team, and requests blocked by a budget, named after the OpenTelemetry GenAI conventions
+- ✅ **One trace per LLM call** in Jaeger (OpenTelemetry): agent, team, model, tokens, duration — the span stays open until the last streamed word
+- ✅ **Grafana dashboard** "token spend" on kind with `make demo-observe`: tokens by team and by agent, spend rate, blocked requests
 - ✅ Thread-safe counters (mutex), proven with Go's race detector and a concurrency test
 - ✅ Ships with **`fakellm`**, a fake LLM server, so you can demo everything with no API key and no GPU
 
@@ -113,6 +116,9 @@ AGENTS_FILE=examples/agents.json UPSTREAM_URL=http://localhost:11434 ./bin/proxy
 With Docker running, `make demo` creates a local [kind](https://kind.sigs.k8s.io) cluster with the proxy, a fake LLM and two sample budgets.
 Next steps: [Option D](docs/GETTING_STARTED.md#option-d--on-kubernetes-with-kind-budgets-as-yaml).
 
+`make demo-observe` does the same plus Prometheus, Jaeger and a Grafana dashboard; `make kind-ports` then opens them on localhost.
+Next steps: [Option E](docs/GETTING_STARTED.md#option-e--see-it-prometheus-jaeger-and-grafana).
+
 More options: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ## 🔍 How it works
@@ -170,12 +176,14 @@ The full walkthrough — network → process → memory — is in [docs/ARCHITEC
 | `AGENTS_FILE` | *(empty)* | JSON file with teams, agents, owners, budgets and key hashes ([example](examples/agents.json)). Empty (and no `BUDGET_SOURCE`) = watch-only: no keys checked, nothing blocked |
 | `UPSTREAM_API_KEY` | *(empty)* | The real provider key, sent instead of the agent's virtual key. Empty = no `Authorization` sent (fine for Ollama) |
 | `LOG_FORMAT` | `text` | `text` for humans, `json` for log tools |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | Where to send traces over OTLP/HTTP, for example `http://jaeger:4318`. Empty = no traces. Other standard `OTEL_*` variables work too |
 
 | Endpoint | What it does |
 |---|---|
 | `GET /healthz` | `ok` — is the proxy alive? |
 | `GET /readyz` | `503` until a budget config is loaded, then `ok` |
 | `GET /budgets` | Live usage per team and per agent as JSON |
+| `GET /metrics` | Token and blocked-request counters in Prometheus format |
 | anything else | Forwarded to the LLM provider (after the key and budget checks) |
 
 | Command | What it does |
@@ -191,6 +199,7 @@ agent-budget/
 │   ├── proxy/        # the proxy program (main.go, kubernetes.go)
 │   └── fakellm/      # fake OpenAI-compatible LLM for demos
 ├── config/           # Kubernetes YAML: CRD, RBAC, proxy, fakellm, samples
+│   └── observability/ # + Prometheus, Jaeger, Grafana and its dashboard
 ├── examples/
 │   └── agents.json   # demo teams, agents and key hashes
 ├── internal/
@@ -206,6 +215,7 @@ agent-budget/
 │   │   ├── meter.go        # per-agent + per-team counters behind a mutex
 │   │   └── meter_test.go   # table tests + race-detector concurrency test
 │   ├── state/              # live config: swap agents and limits while running
+│   ├── telemetry/          # OpenTelemetry metrics (/metrics) and traces (OTLP)
 │   └── controller/         # TokenBudgets → live config, usage → status
 ├── docs/             # architecture, getting started, concepts, decisions
 ├── Dockerfile        # image with proxy + fakellm
@@ -222,6 +232,8 @@ make test       # unit + controller tests with the Go race detector
 make cover      # test coverage report
 make lint       # golangci-lint
 make demo       # everything on a local kind cluster (needs Docker)
+make demo-observe  # the same + Prometheus, Jaeger, Grafana
+make kind-ports # open proxy, Grafana, Jaeger and Prometheus on localhost
 make kind-down  # delete that cluster
 ```
 
@@ -235,9 +247,11 @@ Tests use `httptest` to start a **fake provider** inside the test, so they need 
 | ✅ | **M1 — Count and block** | Per-team counter in memory; HTTP `429` when over budget |
 | ✅ | **M2 — Know the agent** | Virtual key per agent; owner + per-agent and per-team budgets |
 | ✅ | **M3 — Budgets in Kubernetes** | A `TokenBudget` custom resource; change YAML → change the live limit |
-| ⬜ | **M4 — See it** | OpenTelemetry traces + Prometheus metrics + a Grafana dashboard |
+| ✅ | **M4 — See it** | OpenTelemetry traces + Prometheus metrics + a Grafana dashboard |
+| ⬜ | **IDEA-2 — Hard limit** | Reserve tokens before a call, so parallel requests cannot overshoot |
 | ⬜ | **M5 — Survive restarts** | Durable counters (Redis/Postgres), multiple proxy replicas |
-| ⬜ | **M6 — kagent** | Real Kubernetes AI agents running through the proxy |
+| ⬜ | **M6 — Deploy** | Running on the internet: cloud cluster, domain, HTTPS, login, a real model |
+| ⬜ | **M7 — kagent** | Real Kubernetes AI agents running through the proxy |
 
 Details: [ROADMAP.md](ROADMAP.md).
 
@@ -248,7 +262,8 @@ Details: [ROADMAP.md](ROADMAP.md).
 - Counters live **in memory**: restarting the proxy resets them (durable counters are M5).
 - Changing the agents file needs a **proxy restart**; `TokenBudget` edits on Kubernetes are live.
 - Run only **one proxy replica**: each replica would count separately (planned for M5).
-- `GET /budgets` has **no login** — anyone who can reach the proxy can see names and spend (no keys or prompts).
+- `GET /budgets` and `GET /metrics` have **no login** — anyone who can reach the proxy can see names and spend (no keys or prompts). Login comes with M6.
+- The observability setup is a **demo**: Prometheus and Jaeger keep data only until their pod restarts, and Grafana uses its default admin login. Traces are viewed in Jaeger's own UI: Jaeger 2.21+ dropped the API that Grafana's Jaeger plugin uses.
 - Only the **OpenAI-compatible** response format is understood.
 
 ## 📚 Documentation

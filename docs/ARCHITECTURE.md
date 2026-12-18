@@ -2,7 +2,7 @@
 
 ## The big picture
 
-agent-budget will grow into four parts. Today the **proxy**, an in-memory **meter**, an **agent registry** and the **controller** exist (M0 – M3).
+agent-budget will grow into four parts. Today the **proxy**, an in-memory **meter**, an **agent registry**, the **controller** and **telemetry** exist (M0 – M4).
 
 ```mermaid
 flowchart TB
@@ -11,7 +11,7 @@ flowchart TB
         Proxy["🛡️ Proxy — enforce<br/>M0 ✅ forward + log<br/>M1 ✅ block with 429<br/>M2 ✅ virtual key → agent"]
         Meter["🧮 Meter — account<br/>M2 ✅ per agent + per team<br/>M5 ⬜ durable"]
         Ctrl["⚙️ Controller — configure<br/>M3 ✅ TokenBudget CRD"]
-        Tel["📈 Telemetry — explain<br/>M4 ⬜ OTel → Jaeger / Prometheus"]
+        Tel["📈 Telemetry — explain<br/>M4 ✅ OTel → Jaeger / Prometheus"]
     end
     LLM["🧠 LLM provider"]
 
@@ -301,6 +301,85 @@ Step by step (`internal/controller`, `internal/state`):
 
 ---
 
+## Telemetry: metrics and traces (M4)
+
+Telemetry answers *"who spent what, and what happened to this one call?"*. It never decides anything ([D-001](DECISIONS.md), [D-009](DECISIONS.md)).
+All of it lives in `internal/telemetry`; the proxy calls it at three points of a request:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Agent
+    participant Proxy as proxy (ServeHTTP)
+    participant Tel as telemetry
+    participant LLM as LLM provider
+    Agent->>Proxy: request with virtual key
+    alt over budget
+        Proxy->>Tel: Blocked(agent, team)  → counter +1
+        Proxy-->>Agent: 429 (no span: no LLM call)
+    else allowed
+        Proxy->>Tel: StartInference  → span "chat" opens
+        Proxy->>LLM: forward
+        LLM-->>Proxy: answer (or stream)
+        Proxy->>Tel: Tokens(...) → counters; SpanUsage(...) → span attributes
+        Proxy-->>Agent: answer, to the last streamed word
+        Proxy->>Tel: span.End()
+    end
+```
+
+### Metrics (pull)
+
+`GET /metrics` shows counters in the Prometheus text format. **Prometheus pulls** them every 5 s (*scraping*); the proxy just keeps the numbers in memory.
+
+| Metric (as Prometheus shows it) | Counts | Labels |
+|---|---|---|
+| `gen_ai_client_inference_usage_input_tokens_total` | prompt tokens | agent, team, operation, provider, response model, token modality |
+| `gen_ai_client_inference_usage_output_tokens_total` | answer tokens | same |
+| `agentbudget_requests_blocked_total` | requests refused with `429` | agent, team |
+| `target_info` | which service this is (`service_name="agent-budget-proxy"`) | — |
+
+The names come from the OpenTelemetry **GenAI semantic conventions** (`gen_ai.client.inference.usage.input_tokens`, …; dots become underscores and counters get `_total`). They are still marked "Development", so they are defined in one place (`metrics.go`).
+`agentbudget.*` names are ours, for things the conventions do not cover.
+
+**Labels are chosen with care.** Every new label value is a new time series in Prometheus' memory (*cardinality*). Agent and team names come from our config, so there are few. The URL path comes from the agent, so it is never a label: `operation()` maps it to `chat`, `text_completion`, `embeddings` or `other`.
+A `401` is not counted as blocked: nobody's budget was involved, and an attacker could otherwise fill the page with made-up names.
+
+### Traces (push)
+
+Each allowed request gets one **span** (kind `CLIENT`: the proxy is the LLM's client), named after the operation, e.g. `chat`.
+
+| Attribute | Example |
+|---|---|
+| `gen_ai.operation.name`, `gen_ai.provider.name` | `chat`, `openai` (the API format) |
+| `gen_ai.agent.name`, `agentbudget.team` | `default/invoice-bot`, `default/payments` |
+| `gen_ai.request.stream` | `true` |
+| `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | `demo`, `3`, `11` |
+| `error.type` (+ status Error) | `500` (provider's status), `upstream_unreachable`, `canceled` |
+
+**When the span ends.** `httputil.ReverseProxy.ServeHTTP` returns only after the whole body — every streamed chunk — was copied to the agent. So `defer span.End()` right after it covers the full call. On kind a streamed call showed a 1.2 s span, the others ~1.5 ms.
+
+**The proxy pushes** spans to an OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`). A *batcher* collects them in a queue and a background goroutine sends them every few seconds. A request only puts its span in the queue, so a slow or dead Jaeger never slows an agent down; if the queue is full, spans are dropped. On shutdown the proxy waits at most 5 s to send the rest.
+Without the variable a *no-op* tracer is used: tracing costs nothing.
+
+**What is never in telemetry:** prompts, answers, virtual keys, provider keys. `telemetry.Call` has no field for them, and tests (and a check of the real trace data) look for them.
+
+### On Kubernetes
+
+`config/observability` is a kustomize overlay: `config/default` + Prometheus + Jaeger + Grafana + a patch that sets `OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318` on the proxy.
+
+```mermaid
+flowchart LR
+    Agent["🤖 agent"] --> Proxy["🛡️ proxy :8080"]
+    Prom["Prometheus :9090"] -- "GET /metrics every 5 s (pull)" --> Proxy
+    Proxy -- "OTLP/HTTP spans (push)" --> Jaeger["Jaeger :4318 / UI :16686"]
+    Grafana["Grafana :3000<br/>dashboard"] -- "PromQL" --> Prom
+```
+
+Grafana reads its data source and dashboard from files at start (*provisioning*), so `make demo-observe` gives everyone the same dashboard. Traces are viewed in Jaeger's own UI, not in Grafana: Jaeger 2.21 removed the v1 HTTP API that Grafana's Jaeger plugin still calls ([jaeger#9260](https://github.com/jaegertracing/jaeger/pull/9260)).
+All three keep data only in memory or `emptyDir`: fine for a demo, lost on restart.
+
+---
+
 ## Failure cases
 
 | What goes wrong | What the agent sees | What the proxy logs |
@@ -320,6 +399,8 @@ Step by step (`internal/controller`, `internal/state`):
 | Proxy started, budgets not loaded yet | `401`; `/readyz` is `503`, so Kubernetes sends no traffic | `WARN request rejected` |
 | Kubernetes API server unreachable after start | nothing changes; last budgets still enforced (by design, not yet tested on kind) | controller errors, retried |
 | Controller stops unexpectedly | proxy shuts down; Kubernetes restarts the pod | an error starting with `controller:` |
+| Jaeger (trace collector) down or slow | nothing: requests work and are counted as usual | `WARN telemetry export failed`; on shutdown `WARN could not send the last traces` after 5 s |
+| Prometheus down | nothing | nothing: `/metrics` is only read when Prometheus asks |
 
 ## Shutdown
 
@@ -365,6 +446,13 @@ flowchart LR
 | `TestBuildPlan` (table) | conflict rules: enforced wins, older wins, name order, all-or-nothing, objects being deleted are ignored |
 | `TestControllerWithEnvtest` | a real API server: create → keys work, usage in status, lower the limit → blocked, conflict, invalid object rejected, delete → keys gone |
 | `TestChooseMode` (table), `TestReadyHandler` | `BUDGET_SOURCE` / `AGENTS_FILE` combinations; `/readyz` 503 then 200 |
+| `TestTokensPerAgentAndTeam`, `TestBlocked`, `TestConcurrentTokens` | counters per agent and team on the `/metrics` page; 20 goroutines × 100 calls lose no tokens |
+| `TestMetricsCountTokensAndBlocks`, `TestMetricsCountStreams`, `TestMetricsIgnoreFailedCalls` | through the real proxy: tokens and one block counted, a `401` is not a block, streams counted, failed calls cost nothing, **no secrets on the page** |
+| `TestTraceOfOneCall` | one `chat` span, kind client, agent, team, tokens and model; no secrets in it |
+| `TestTraceCoversWholeStream` | the stream's tokens are on the span, so it ended after the stream |
+| `TestTraceOnlyForCallsMade` | `401` and `429` make no span |
+| `TestTraceMarksFailures` (table) | provider `500` and provider unreachable → status Error with `error.type` |
+| `TestTracingOffWithoutEndpoint`, `TestTracingCollectorDown` | no endpoint → nothing recorded; dead collector → spans still made at once, shutdown stops at its deadline |
 
 All tests run with Go's **race detector** (`go test -race`).
 

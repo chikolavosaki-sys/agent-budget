@@ -2,7 +2,7 @@
 
 ## Next
 
-- [ ] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget. Then M4.
+- [ ] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget (hard limit). Then M5.
 
 ## Milestones
 
@@ -12,10 +12,11 @@ Each milestone must work end to end, with tests, before the next one starts.
 - [x] **M1 — Count and block.** In-memory per-team counter; return HTTP 429 when over the limit. Concurrency test with `-race`. *(done 2026-11-19 — `X-Budget-Team` header, `BUDGETS` env, `GET /budgets`, 403 for teams without a budget; see D-005. Streaming counted too — IDEA-1, D-006)*
 - [x] **M2 — Know the agent.** Identify agent + team per request (header, virtual key, or Kubernetes service account — decide and record in DECISIONS). Per-agent counters. *(done 2026-11-20 — virtual key per agent, `AGENTS_FILE` with key hashes and required owners, per-agent + per-team budgets, `proxy keygen`; see D-007)*
 - [x] **M3 — Budgets in Kubernetes.** `TokenBudget` CRD (`v1alpha1`) + controller on kind. Changing the YAML changes the live limit. envtest coverage. *(done 2026-12-17 — controller inside the proxy, `make demo` on kind; see D-008)*
-- [ ] **M4 — See it.** OTel GenAI traces into Jaeger, metrics into Prometheus, one Grafana dashboard: spend by team and by agent.
+- [x] **M4 — See it.** OTel GenAI traces into Jaeger, metrics into Prometheus, one Grafana dashboard: spend by team and by agent. *(done 2026-12-18 — `GET /metrics`, one span per LLM call over OTLP, `make demo-observe` on kind; see D-009)*
 - [ ] **M5 — Survive restarts and scale out.** Durable counters (Redis or Postgres — decide and record in DECISIONS); correct behaviour with two proxy replicas and concurrent requests.
-- [ ] **M6 — kagent integration.** Real kagent agents run through the proxy end to end; e2e test on kind.
-- [ ] **M7+ — From research.** Top-scored ideas from `research/IDEAS.md` (for example: downgrade model instead of block, burn-rate alerts, "no budget, no deploy" policy).
+- [ ] **M6 — Deploy.** Running for real on the internet with free tools (GitHub Student Developer Pack): a cloud Kubernetes cluster, a domain with HTTPS, a login in front of `/budgets`, `/metrics` and the dashboards, a real model behind the proxy.
+- [ ] **M7 — kagent integration.** Real kagent agents run through the proxy end to end; e2e test on kind.
+- [ ] **M8+ — From research.** Top-scored ideas from `research/IDEAS.md` (for example: downgrade model instead of block, burn-rate alerts, "no budget, no deploy" policy).
 
 ## Project hygiene
 

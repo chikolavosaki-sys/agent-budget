@@ -175,8 +175,52 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 
 **Flaky test** — A test that passes most times and fails sometimes for no code change. Ours failed when the laptop was very busy: the API server said *healthy* before it accepted our login, so installing the CRD got a `401`. The fix retries the start up to 3 times and logs each attempt.
 
-## Coming in later milestones
+## Observability (M4)
 
-**OpenTelemetry, Jaeger, Prometheus, Grafana** — Standard tools for traces (the story of one request), metrics (numbers over time) and dashboards (charts).
+**Observability** — Being able to answer "what is happening inside?" from the outside, without adding new code each time. Three kinds of data: *logs* (one line per event), *metrics* (numbers over time) and *traces* (the story of one request).
+*Analogy:* a hospital patient — the nurse's notes (logs), the heart-rate chart (metrics), and the full record of one operation (trace).
+
+**Metric / counter** — A number that is measured again and again. A *counter* only goes up (tokens used, requests blocked); it restarts at 0 when the process restarts.
+*Analogy:* the odometer of a bike.
+
+**Label (attribute)** — Extra names on a number, so you can split it: tokens *for agent invoice-bot, team payments*. In OpenTelemetry they are called attributes.
+*Analogy:* the columns of the register: name, class, date.
+
+**Cardinality** — How many different label combinations exist. Each one is a separate line in Prometheus' memory. Labels must come from a small, known set (our agent names), never from free user input like a URL path — otherwise someone can send a million made-up paths and fill the memory (*cardinality explosion*).
+*Analogy:* a register with one page per student is fine; one page per sentence a student says is not.
+
+**Prometheus / scrape (pull)** — Prometheus is a database for metrics. Every 5 s it *pulls* the proxy's `GET /metrics` page (a *scrape*) and stores the numbers with a timestamp.
+*Analogy:* the class monitor who walks around every period and writes down everyone's attendance.
+
+**PromQL, `rate()`** — Prometheus' query language. `rate(x[1m])` = how fast counter `x` grew per second over the last minute; a drop to 0 (a restart) is treated as a reset, not as negative growth. `rate()` drops the metric name, which is why our dashboard labels input and output first before adding them.
+
+**Trace and span** — A *trace* is the story of one request; a *span* is one step in it, with a start, an end and attributes. Our proxy makes one span per LLM call.
+*Analogy:* a courier's tracking page (trace) and each line on it — "picked up 10:02, delivered 10:40" (span).
+
+**OpenTelemetry (OTel)** — The open standard and libraries for making metrics and traces, so any tool can read them. We use its Go SDK.
+**OTLP** — OpenTelemetry's wire format for sending data; we send traces over OTLP/HTTP to port `4318`.
+*Analogy:* a standard plug socket — any OTel-speaking tool fits.
+
+**Semantic conventions** — Agreed names for attributes, so every tool means the same thing by them: `gen_ai.usage.input_tokens`, `gen_ai.agent.name`. The GenAI ones are still "Development" (may change).
+*Analogy:* everyone writing dates as DD-MM-YYYY.
+
+**Push vs. pull** — Metrics are *pulled* by Prometheus; traces are *pushed* by the proxy to Jaeger. Pull is simple when the reader knows where you are; push suits many short events.
+
+**Batching** — Spans are not sent one by one. They wait in a queue and a background worker sends them in bunches, so a request never waits for Jaeger; if the queue overflows, spans are dropped. One reason budgets never come from traces (D-001).
+*Analogy:* the postman fills his bag and goes once, instead of one trip per letter.
+
+**No-op** — "Do nothing" version of something. Without an OTLP endpoint the proxy uses a no-op tracer: the code still calls it, it costs (almost) nothing.
+
+**Jaeger** — Stores traces and shows them in a web UI (port 16686).
+
+**Grafana / dashboard / provisioning** — Grafana draws charts from Prometheus. *Provisioning* = Grafana reads its data sources and dashboards from files at start, so nobody has to click them together and the dashboard lives in git.
+*Analogy:* restoring a phone from backup — every setting comes back by itself.
+
+**Kustomize overlay / patch** — `config/observability` takes all of `config/default` and adds to it (new tools) or changes it (a *patch* that adds one env variable to the proxy), without copying the original files.
+*Analogy:* the same house plan, with one extra room drawn on tracing paper laid on top.
+
+**Port-forward** — `kubectl port-forward` opens a tunnel from a port on your laptop to a Service inside the cluster. `make kind-ports` opens four at once.
+
+## Coming in later milestones
 
 **kagent** — An open-source project for running AI agents on Kubernetes; our planned first integration.

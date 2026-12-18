@@ -75,4 +75,4 @@ Verify each one's current status before relying on it. Remove an entry once it h
 - Impact / Effort / Learning (1–5 each): 5 / 4 / 5
 - Already solved elsewhere?: partly — service meshes use pod identity; not tied to token budgets.
 - Concept learned: workload identity, JWT, caching on the hot path
-- Status: new — candidate for M6 (kagent)
+- Status: new — candidate for M7 (kagent)

@@ -1,0 +1,9 @@
+# Tells Grafana to load every dashboard JSON file in /etc/grafana/dashboards.
+# Format: https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards
+apiVersion: 1
+providers:
+  - name: agent-budget
+    type: file
+    allowUiUpdates: false # the file in git is the source of truth
+    options:
+      path: /etc/grafana/dashboards

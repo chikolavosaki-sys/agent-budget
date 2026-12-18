@@ -1,0 +1,8 @@
+# Prometheus config: read the proxy's /metrics page every 5 seconds.
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: agent-budget-proxy
+    static_configs:
+      # One proxy replica (see D-008), so its Service name is enough.
+      - targets: ["agent-budget-proxy:8080"]

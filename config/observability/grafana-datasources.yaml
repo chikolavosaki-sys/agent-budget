@@ -1,0 +1,15 @@
+# Grafana data sources, loaded at start. Format:
+# https://grafana.com/docs/grafana/latest/administration/provisioning/#data-sources
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus # the dashboard refers to this uid
+    access: proxy # Grafana's server talks to Prometheus, not your browser
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 5s # = scrape_interval, so rate() windows fit the data
+# No Jaeger data source: Jaeger 2.21+ removed the v1 HTTP API that Grafana's
+# Jaeger plugin still calls (https://github.com/jaegertracing/jaeger/pull/9260).
+# Look at traces in Jaeger's own UI (port 16686) instead.

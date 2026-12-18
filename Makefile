@@ -8,6 +8,9 @@ AGENTS_FILE ?= examples/agents.json
 # Container image and local cluster used by the kind-* targets.
 IMG          ?= agent-budget:dev
 KIND_CLUSTER ?= agent-budget
+# What kind-deploy installs: config/default, or config/observability (adds
+# Prometheus, Jaeger and Grafana).
+DEPLOY_DIR   ?= config/default
 # Always talk to the kind cluster, never to whatever kubectl points at.
 KUBECTL_KIND  = $(KUBECTL) --context kind-$(KIND_CLUSTER)
 
@@ -25,7 +28,8 @@ SETUP_ENVTEST  := $(LOCALBIN)/setup-envtest
 
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
-	docker-build kind-up kind-down kind-load kind-deploy kind-undeploy demo
+	docker-build kind-up kind-down kind-load kind-deploy kind-undeploy demo \
+	demo-observe kind-ports
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -81,18 +85,30 @@ kind-down: $(KIND) ## Delete the local kind cluster
 kind-load: $(KIND) docker-build ## Build the image and copy it into the kind cluster
 	$(KIND) load docker-image $(IMG) --name $(KIND_CLUSTER)
 
-kind-deploy: $(KUBECTL) ## Install the CRD, proxy and fake LLM into kind, then wait until ready
-	$(KUBECTL_KIND) apply -k config/default
-	@# Restart so pods use the image just loaded (the tag stays the same).
-	$(KUBECTL_KIND) -n agent-budget rollout restart deployment
-	$(KUBECTL_KIND) -n agent-budget rollout status deployment --timeout=120s
+kind-deploy: $(KUBECTL) ## Install DEPLOY_DIR (default: CRD, proxy, fake LLM) into kind, then wait until ready
+	$(KUBECTL_KIND) apply -k $(DEPLOY_DIR)
+	@# Restart our pods so they use the image just loaded (the tag stays the same).
+	$(KUBECTL_KIND) -n agent-budget rollout restart deployment agent-budget-proxy fakellm
+	$(KUBECTL_KIND) -n agent-budget rollout status deployment --timeout=180s
 
 kind-undeploy: $(KUBECTL) ## Remove everything kind-deploy installed
-	$(KUBECTL_KIND) delete -k config/default --ignore-not-found
+	$(KUBECTL_KIND) delete -k $(DEPLOY_DIR) --ignore-not-found
 
 demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenBudgets, in one go
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 	$(KUBECTL_KIND) get tokenbudgets
+
+demo-observe: ## Like demo, plus Prometheus, Jaeger and a Grafana dashboard (then: make kind-ports)
+	$(MAKE) demo DEPLOY_DIR=config/observability
+
+kind-ports: $(KUBECTL) ## Open proxy :8080, Grafana :3000, Jaeger :16686, Prometheus :9091 on localhost (Ctrl+C stops)
+	@echo "proxy http://localhost:8080  grafana http://localhost:3000  jaeger http://localhost:16686  prometheus http://localhost:9091"
+	@trap 'kill 0' INT TERM EXIT; \
+	$(KUBECTL_KIND) -n agent-budget port-forward svc/agent-budget-proxy 8080:8080 >/dev/null & \
+	$(KUBECTL_KIND) -n agent-budget port-forward svc/grafana 3000:3000 >/dev/null & \
+	$(KUBECTL_KIND) -n agent-budget port-forward svc/jaeger 16686:16686 >/dev/null & \
+	$(KUBECTL_KIND) -n agent-budget port-forward svc/prometheus 9091:9090 >/dev/null & \
+	wait
 
 ## ---- Tools (installed into bin/, never system-wide) ----
 

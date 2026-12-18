@@ -1,0 +1,31 @@
+# Demo install with observability: everything in config/default, plus
+# Prometheus (metrics), Jaeger (traces) and Grafana (dashboard), and the proxy
+# set up to send its traces to Jaeger.
+#
+#   kubectl apply -k config/observability      (or: make demo-observe)
+#
+# Demo setup: metrics and traces are kept in memory / emptyDir and are lost
+# when those pods restart.
+namespace: agent-budget
+resources:
+  - ../default
+  - jaeger.yaml
+  - prometheus.yaml
+  - grafana.yaml
+patches:
+  - path: proxy-otel.yaml
+# Each ConfigMap name gets a hash of its content, so changing a file below
+# changes the name and Kubernetes restarts the pods that use it.
+configMapGenerator:
+  - name: prometheus-config
+    files:
+      - prometheus.yml
+  - name: grafana-datasources
+    files:
+      - grafana-datasources.yaml
+  - name: grafana-dashboard-provider
+    files:
+      - grafana-dashboard-provider.yaml
+  - name: grafana-dashboards
+    files:
+      - dashboards/agent-budget.json

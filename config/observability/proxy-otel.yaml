@@ -1,0 +1,14 @@
+# Added on top of config/proxy: send the proxy's traces to Jaeger.
+# Kustomize merges this into the proxy Deployment (env entries by name).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-budget-proxy
+spec:
+  template:
+    spec:
+      containers:
+        - name: proxy
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://jaeger:4318

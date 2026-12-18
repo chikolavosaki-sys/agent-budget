@@ -20,9 +20,14 @@
 //	                  (empty, and no BUDGET_SOURCE = watch-only: no keys checked,
 //	                  nothing blocked)
 //	LOG_FORMAT        "text" or "json"       (default "text")
+//	OTEL_EXPORTER_OTLP_ENDPOINT
+//	                  where to send traces over OTLP/HTTP, for example
+//	                  http://jaeger:4318 (empty = no traces); the other
+//	                  standard OTEL_* variables work too
 //
 // Endpoints besides the proxied API: GET /healthz (the process is alive),
-// GET /readyz (503 until a budget config is loaded), GET /budgets (usage).
+// GET /readyz (503 until a budget config is loaded), GET /budgets (usage),
+// GET /metrics (token counters for Prometheus).
 package main
 
 import (
@@ -39,11 +44,13 @@ import (
 	"syscall"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/chikolavosaki-sys/agent-budget/internal/agents"
 	"github.com/chikolavosaki-sys/agent-budget/internal/proxy"
 	"github.com/chikolavosaki-sys/agent-budget/internal/state"
+	"github.com/chikolavosaki-sys/agent-budget/internal/telemetry"
 )
 
 // mode is where the proxy gets its teams, agents and budgets from.
@@ -113,7 +120,27 @@ func run() error {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 
-	opts := proxy.Options{Logger: logger, UpstreamKey: os.Getenv("UPSTREAM_API_KEY")}
+	metrics, metricsHandler, err := telemetry.NewMetrics()
+	if err != nil {
+		return err
+	}
+	mux.Handle("GET /metrics", metricsHandler)
+
+	// Errors while sending traces go to our log instead of stderr. Sending
+	// happens in the background, so these never fail a request.
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		logger.Warn("telemetry export failed", slog.String("error", err.Error()))
+	}))
+	tracer, shutdownTracing, err := telemetry.NewTracing(context.Background())
+	if err != nil {
+		return err
+	}
+	logger.Info("tracing", slog.Bool("enabled", telemetry.TracingEnabled()))
+
+	opts := proxy.Options{
+		Logger: logger, UpstreamKey: os.Getenv("UPSTREAM_API_KEY"),
+		Telemetry: metrics, Tracer: tracer,
+	}
 	ready := func() bool { return true } // file and watch-only modes are ready at once
 	var mgr manager.Manager              // set only in Kubernetes mode
 
@@ -219,6 +246,13 @@ func run() error {
 		if err := <-mgrErr; err != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("controller: %w", err))
 		}
+	}
+	// Send the spans still waiting in the queue. If the collector is down we
+	// give up after 5 s: losing a few traces must not block the shutdown.
+	tracingCtx, cancelTracing := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelTracing()
+	if err := shutdownTracing(tracingCtx); err != nil {
+		logger.Warn("could not send the last traces", slog.String("error", err.Error()))
 	}
 	return runErr
 }

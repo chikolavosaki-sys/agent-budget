@@ -12,11 +12,16 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/chikolavosaki-sys/agent-budget/internal/agents"
 	"github.com/chikolavosaki-sys/agent-budget/internal/meter"
+	"github.com/chikolavosaki-sys/agent-budget/internal/telemetry"
 )
 
 // maxBodyBytes is the largest non-streaming response body we read into memory
@@ -45,6 +50,16 @@ type Budget interface {
 	Record(agent string, tokens int64)
 }
 
+// Telemetry explains spend (dashboards); it never blocks a request.
+// *telemetry.Metrics implements it. Implementations must be safe for
+// concurrent use.
+type Telemetry interface {
+	// Tokens adds the tokens of one finished request.
+	Tokens(ctx context.Context, c telemetry.Call, input, output int)
+	// Blocked counts one request refused because a budget was used up.
+	Blocked(ctx context.Context, c telemetry.Call)
+}
+
 // Options configures a Proxy. With Agents and Budget nil, the proxy runs in
 // watch-only mode: no keys are checked, the agent's Authorization header is
 // passed through, and nothing is blocked — usage is only logged.
@@ -56,6 +71,8 @@ type Options struct {
 	// in place of the agent's virtual key. Empty = send no Authorization
 	// (fine for local providers like Ollama).
 	UpstreamKey string
+	Telemetry   Telemetry    // nil = off
+	Tracer      trace.Tracer // one span per LLM call; nil = off
 }
 
 // Proxy sits between an agent and an LLM provider. It finds out which agent is
@@ -67,6 +84,8 @@ type Proxy struct {
 	agents      Identifier
 	budget      Budget
 	upstreamKey string
+	telemetry   Telemetry
+	tracer      trace.Tracer
 }
 
 // New returns a Proxy that sends all requests to upstream
@@ -79,7 +98,17 @@ func New(upstream *url.URL, opts Options) (*Proxy, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
-	p := &Proxy{logger: opts.Logger, agents: opts.Agents, budget: opts.Budget, upstreamKey: opts.UpstreamKey}
+	if opts.Tracer == nil {
+		opts.Tracer = noop.NewTracerProvider().Tracer("")
+	}
+	p := &Proxy{
+		logger:      opts.Logger,
+		agents:      opts.Agents,
+		budget:      opts.Budget,
+		upstreamKey: opts.UpstreamKey,
+		telemetry:   opts.Telemetry,
+		tracer:      opts.Tracer,
+	}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			// Point the request at the provider: scheme, host and path prefix.
@@ -106,10 +135,11 @@ func New(upstream *url.URL, opts Options) (*Proxy, error) {
 // requestInfo travels with each request in its context, from ServeHTTP to
 // recordUsage.
 type requestInfo struct {
-	agent  string // "" in watch-only mode
-	team   string
-	start  time.Time
-	stream bool
+	agent     string // "" in watch-only mode
+	team      string
+	operation string // kind of LLM call, see operation()
+	start     time.Time
+	stream    bool
 }
 
 type requestInfoKey struct{}
@@ -117,7 +147,7 @@ type requestInfoKey struct{}
 // ServeHTTP implements http.Handler. It is the "gate": who are you, may you
 // spend more — and only then forward.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	var info requestInfo
+	info := requestInfo{operation: operation(r.URL.Path)}
 
 	if p.agents != nil {
 		agent, ok := p.agents.Lookup(bearerToken(r.Header.Get("Authorization")))
@@ -142,7 +172,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	info.start, info.stream = time.Now(), stream
-	ctx := context.WithValue(r.Context(), requestInfoKey{}, info)
+	// Requests refused above get no span: no LLM call was made.
+	ctx, span := telemetry.StartInference(r.Context(), p.tracer,
+		telemetry.Call{Agent: info.agent, Team: info.team, Operation: info.operation}, stream)
+	// rp.ServeHTTP returns only after the whole answer, stream included, was
+	// copied to the agent, so the span covers the full call.
+	defer span.End()
+	ctx = context.WithValue(ctx, requestInfoKey{}, info)
 	p.rp.ServeHTTP(w, r.WithContext(ctx))
 }
 
@@ -176,6 +212,22 @@ func (p *Proxy) prepareBody(w http.ResponseWriter, r *http.Request) (stream, ok 
 	return stream, true
 }
 
+// operation names the kind of LLM call from its path. Unknown paths become
+// "other": the agent controls the path, and every new label value would cost
+// Prometheus memory.
+func operation(path string) string {
+	switch {
+	case strings.HasSuffix(path, "/chat/completions"): // before /completions: it ends with it too
+		return "chat"
+	case strings.HasSuffix(path, "/completions"):
+		return "text_completion"
+	case strings.HasSuffix(path, "/embeddings"):
+		return "embeddings"
+	default:
+		return "other"
+	}
+}
+
 // writeError sends an error in the OpenAI error shape, which agent SDKs understand.
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -201,6 +253,9 @@ func (p *Proxy) reject(w http.ResponseWriter, r *http.Request, info requestInfo,
 	status, code := http.StatusForbidden, "no_budget"
 	if errors.Is(err, meter.ErrOverBudget) {
 		status, code = http.StatusTooManyRequests, "budget_exceeded"
+		if p.telemetry != nil {
+			p.telemetry.Blocked(r.Context(), telemetry.Call{Agent: info.agent, Team: info.team})
+		}
 	}
 	p.logger.WarnContext(r.Context(), "request blocked",
 		slog.String("agent", info.agent), slog.String("team", info.team),
@@ -255,6 +310,7 @@ func (p *Proxy) recordUsage(resp *http.Response) error {
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 
 	if resp.StatusCode != http.StatusOK {
+		telemetry.SpanError(ctx, strconv.Itoa(resp.StatusCode))
 		p.logger.WarnContext(ctx, "llm request failed upstream", attrs...)
 		return nil
 	}
@@ -269,10 +325,17 @@ func (p *Proxy) recordUsage(resp *http.Response) error {
 	return nil
 }
 
-// account charges the tokens to the team and writes the "llm request" log line.
+// account charges the tokens to the agent and its team, reports them to
+// telemetry, and writes the "llm request" log line.
 func (p *Proxy) account(ctx context.Context, info requestInfo, u Usage, attrs []any) {
 	if p.budget != nil && info.agent != "" {
 		p.budget.Record(info.agent, int64(u.InputTokens)+int64(u.OutputTokens))
+	}
+	telemetry.SpanUsage(ctx, u.Model, u.InputTokens, u.OutputTokens)
+	if p.telemetry != nil {
+		p.telemetry.Tokens(ctx, telemetry.Call{
+			Agent: info.agent, Team: info.team, Model: u.Model, Operation: info.operation,
+		}, u.InputTokens, u.OutputTokens)
 	}
 	attrs = append(attrs,
 		slog.String("model", u.Model),
@@ -293,8 +356,10 @@ func durationAttr(info requestInfo) slog.Attr {
 func (p *Proxy) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, context.Canceled) {
 		// The agent hung up; nobody is waiting for an answer.
+		telemetry.SpanError(r.Context(), "canceled")
 		return
 	}
+	telemetry.SpanError(r.Context(), "upstream_unreachable")
 	p.logger.ErrorContext(r.Context(), "upstream unreachable",
 		slog.String("path", r.URL.Path), slog.String("error", err.Error()))
 	w.Header().Set("Content-Type", "application/json")

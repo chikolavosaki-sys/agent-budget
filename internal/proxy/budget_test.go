@@ -170,8 +170,9 @@ func TestAgentBudgetBlocks(t *testing.T) {
 	opts, m := budgetSetup(t)
 	proxyURL, logs := newTestProxyWithOptions(t, provider.ServeHTTP, opts)
 
-	// bot's own budget is 50: 0 → 46 → 92 (soft limit), then blocked.
-	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+	// bot's own budget is 50: the first call uses 46. The next one needs about
+	// 6 prompt tokens and only 4 are left, so it is blocked (hard limit, D-010).
+	for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		status, body := postChat(t, proxyURL, bearer(keyBot))
 		if status != want {
 			t.Fatalf("call %d: status = %d, want %d (body %s)", i+1, status, want, body)
@@ -180,14 +181,14 @@ func TestAgentBudgetBlocks(t *testing.T) {
 			t.Errorf("429 should name the agent, got %s", body)
 		}
 	}
-	if got := provider.calls.Load(); got != 2 {
-		t.Errorf("provider called %d times, want 2 (blocked call must not reach it)", got)
+	if got := provider.calls.Load(); got != 1 {
+		t.Errorf("provider called %d times, want 1 (blocked call must not reach it)", got)
 	}
-	if got := agentUsed(m, "bot"); got != 2*tokensPerCall {
-		t.Errorf("bot used = %d, want %d", got, 2*tokensPerCall)
+	if got := agentUsed(m, "bot"); got != tokensPerCall {
+		t.Errorf("bot used = %d, want %d", got, tokensPerCall)
 	}
-	if got := teamUsed(m, "pay"); got != 2*tokensPerCall {
-		t.Errorf("team pay used = %d, want %d", got, 2*tokensPerCall)
+	if got := teamUsed(m, "pay"); got != tokensPerCall {
+		t.Errorf("team pay used = %d, want %d", got, tokensPerCall)
 	}
 	if !strings.Contains(logs.String(), "request blocked") {
 		t.Errorf("expected a 'request blocked' log\nlog: %s", logs.String())

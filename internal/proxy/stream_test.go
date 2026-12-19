@@ -296,7 +296,8 @@ func TestProxyStreamingIsLiveAndCounted(t *testing.T) {
 }
 
 // TestProxyStreamingCannotBypassBudget is the bug IDEA-1 fixes: before, an
-// agent could stream forever without being charged. "bot" has 50 tokens.
+// agent could stream forever without being charged. "bot" has 50 tokens; one
+// stream uses 46, so the second does not fit.
 func TestProxyStreamingCannotBypassBudget(t *testing.T) {
 	opts, _ := budgetSetup(t)
 	proxyURL, _ := newTestProxyWithOptions(t, streamingProvider(t, nil), opts)
@@ -317,7 +318,7 @@ func TestProxyStreamingCannotBypassBudget(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+	for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		if got := stream(); got != want {
 			t.Fatalf("stream %d: status = %d, want %d", i+1, got, want)
 		}
@@ -357,4 +358,14 @@ func TestProxyRejectsBadRequests(t *testing.T) {
 	if got := provider.calls.Load(); got != 0 {
 		t.Errorf("provider called %d times, want 0", got)
 	}
+}
+
+// prepareRequest is parseRequest + encode: what the proxy sends on.
+func prepareRequest(body []byte) ([]byte, bool, error) {
+	q, err := parseRequest(body)
+	if err != nil {
+		return nil, true, err
+	}
+	out, err := q.encode()
+	return out, q.stream, err
 }

@@ -32,7 +32,7 @@ func TestEmptyStateFailsClosed(t *testing.T) {
 	if _, ok := s.Lookup("key-bot"); ok {
 		t.Error("no key may be valid before the first Apply")
 	}
-	if err := s.Allow("bot"); !errors.Is(err, meter.ErrUnknownAgent) {
+	if err := allow(s, "bot"); !errors.Is(err, meter.ErrUnknownAgent) {
 		t.Errorf("Allow = %v, want ErrUnknownAgent", err)
 	}
 }
@@ -50,8 +50,8 @@ func TestApply(t *testing.T) {
 		t.Fatalf("Lookup = %+v, %v", a, ok)
 	}
 
-	s.Record("bot", 50)
-	if err := s.Allow("bot"); !errors.Is(err, meter.ErrOverBudget) {
+	spend(s, "bot", 50)
+	if err := allow(s, "bot"); !errors.Is(err, meter.ErrOverBudget) {
 		t.Fatalf("bot at its limit: %v", err)
 	}
 
@@ -59,7 +59,7 @@ func TestApply(t *testing.T) {
 	if err := s.Apply(file(80, true)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Allow("bot"); err != nil {
+	if err := allow(s, "bot"); err != nil {
 		t.Errorf("bot after raising the limit: %v", err)
 	}
 	if _, ok := s.Lookup("key-helper"); !ok {
@@ -111,8 +111,10 @@ func TestConcurrentApply(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for range 500 {
-				if a, ok := s.Lookup("key-bot"); ok && s.Allow(a.Name) == nil {
-					s.Record(a.Name, 1)
+				if a, ok := s.Lookup("key-bot"); ok {
+					if r, err := s.Reserve(a.Name, 0, 1); err == nil {
+						s.Settle(r, 1)
+					}
 				}
 				_ = s.Snapshot()
 			}
@@ -124,4 +126,17 @@ func TestConcurrentApply(t *testing.T) {
 			t.Errorf("bot used = %d, want %d", a.Used, 8*500)
 		}
 	}
+}
+
+// allow asks "may agent send a request?" with a zero-token reservation.
+func allow(s *State, agent string) error {
+	r, err := s.Reserve(agent, 0, 0)
+	s.Settle(r, 0)
+	return err
+}
+
+// spend charges tokens to agent the way a finished request does.
+func spend(s *State, agent string, tokens int64) {
+	r, _ := s.Reserve(agent, 0, 0)
+	s.Settle(r, tokens)
 }

@@ -136,7 +136,11 @@ func TestControllerWithEnvtest(t *testing.T) {
 	})
 
 	t.Run("usage in the proxy shows up in the status", func(t *testing.T) {
-		live.Record("default/invoice-bot", 30)
+		r, err := live.Reserve("default/invoice-bot", 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live.Settle(r, 30)
 		eventually(t, func() error {
 			st := get("payments").Status
 			if st.Used != 30 || st.Remaining != 70 {
@@ -150,7 +154,7 @@ func TestControllerWithEnvtest(t *testing.T) {
 	})
 
 	t.Run("lowering the limit in YAML blocks the agent live", func(t *testing.T) {
-		if err := live.Allow("default/invoice-bot"); err != nil {
+		if err := allow(live, "default/invoice-bot"); err != nil {
 			t.Fatalf("before the change: %v", err)
 		}
 		tb := get("payments")
@@ -159,7 +163,7 @@ func TestControllerWithEnvtest(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventually(t, func() error {
-			if err := live.Allow("default/invoice-bot"); !errors.Is(err, meter.ErrOverBudget) {
+			if err := allow(live, "default/invoice-bot"); !errors.Is(err, meter.ErrOverBudget) {
 				return fmt.Errorf("Allow = %w, want ErrOverBudget", err)
 			}
 			return nil
@@ -285,4 +289,11 @@ func eventually(t *testing.T, check func() error) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// allow asks "may agent send a request?" with a zero-token reservation.
+func allow(s *state.State, agent string) error {
+	r, err := s.Reserve(agent, 0, 0)
+	s.Settle(r, 0)
+	return err
 }

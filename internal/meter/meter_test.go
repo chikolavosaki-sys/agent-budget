@@ -9,6 +9,14 @@ import (
 
 func ptr(n int64) *int64 { return &n }
 
+// allow asks "may agent send a request?" the way the proxy does, with a
+// reservation of zero tokens that is settled at once.
+func allow(m *Meter, agent string) error {
+	r, err := m.Reserve(agent, 0, 0)
+	m.Settle(r, 0)
+	return err
+}
+
 // testMeter: team "pay" (100 tokens) with agents "bot" (own limit 30) and
 // "free" (no own limit); team "search" (1000) with agent "finder".
 func testMeter(t *testing.T) *Meter {
@@ -59,7 +67,7 @@ func TestAllow(t *testing.T) {
 			for agent, tokens := range tt.spend {
 				m.Record(agent, tokens)
 			}
-			err := m.Allow(tt.agent)
+			err := allow(m, tt.agent)
 			if tt.wantErr == nil && err != nil {
 				t.Fatalf("Allow() = %v, want allowed", err)
 			}
@@ -119,7 +127,7 @@ func TestNewCopiesConfig(t *testing.T) {
 	if got := *find(m.Snapshot().Teams, "pay").Limit; got != 10 {
 		t.Errorf("limit = %d, want 10", got)
 	}
-	if err := m.Allow("bot"); err != nil {
+	if err := allow(m, "bot"); err != nil {
 		t.Errorf("bot should still be known: %v", err)
 	}
 }
@@ -150,7 +158,7 @@ func TestConcurrentRecord(t *testing.T) {
 		}
 		wg.Go(func() {
 			for range perWorker {
-				_ = m.Allow(agent)
+				_ = allow(m, agent)
 				m.Record(agent, 1)
 				_ = m.Snapshot()
 			}
@@ -185,7 +193,7 @@ func assertUsages(t *testing.T, what string, got, want []Usage) {
 	}
 	for i := range want {
 		g, w := got[i], want[i]
-		if g.Name != w.Name || g.Team != w.Team || g.Used != w.Used ||
+		if g.Name != w.Name || g.Team != w.Team || g.Used != w.Used || g.Reserved != w.Reserved ||
 			!eqPtr(g.Limit, w.Limit) || !eqPtr(g.Remaining, w.Remaining) {
 			t.Errorf("%s[%d] = %s, want %s", what, i, fmtUsage(g), fmtUsage(w))
 		}
@@ -206,13 +214,14 @@ func fmtUsage(u Usage) string {
 		}
 		return *p
 	}
-	return fmt.Sprint(u.Name, u.Team, u.Used, s(u.Limit), s(u.Remaining))
+	return fmt.Sprint(u.Name, " team=", u.Team, " used=", u.Used, " reserved=", u.Reserved,
+		" limit=", s(u.Limit), " remaining=", s(u.Remaining))
 }
 
 func TestUpdateKeepsUsage(t *testing.T) {
 	m := testMeter(t)
 	m.Record("bot", 30) // bot is at its own limit of 30
-	if err := m.Allow("bot"); !errors.Is(err, ErrOverBudget) {
+	if err := allow(m, "bot"); !errors.Is(err, ErrOverBudget) {
 		t.Fatalf("before update: %v, want ErrOverBudget", err)
 	}
 
@@ -229,7 +238,7 @@ func TestUpdateKeepsUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := m.Allow("bot"); err != nil {
+	if err := allow(m, "bot"); err != nil {
 		t.Errorf("bot after raising its limit: %v", err)
 	}
 	if got := find(m.Snapshot().Agents, "bot").Used; got != 30 {
@@ -238,10 +247,10 @@ func TestUpdateKeepsUsage(t *testing.T) {
 	if got := find(m.Snapshot().Teams, "pay").Used; got != 30 {
 		t.Errorf("team used = %d after update, want 30", got)
 	}
-	if err := m.Allow("free"); !errors.Is(err, ErrUnknownAgent) {
+	if err := allow(m, "free"); !errors.Is(err, ErrUnknownAgent) {
 		t.Errorf("removed agent: %v, want ErrUnknownAgent", err)
 	}
-	if err := m.Allow("newbie"); err != nil {
+	if err := allow(m, "newbie"); err != nil {
 		t.Errorf("new agent: %v", err)
 	}
 }
@@ -255,7 +264,7 @@ func TestUpdateWithBadConfigChangesNothing(t *testing.T) {
 	if !errors.Is(err, ErrNoBudget) {
 		t.Fatalf("err = %v, want ErrNoBudget", err)
 	}
-	if err := m.Allow("finder"); err != nil {
+	if err := allow(m, "finder"); err != nil {
 		t.Errorf("old config must still be active: %v", err)
 	}
 }
@@ -280,7 +289,7 @@ func TestConcurrentUpdate(t *testing.T) {
 	for range 10 {
 		wg.Go(func() {
 			for range 1000 {
-				_ = m.Allow("bot")
+				_ = allow(m, "bot")
 				m.Record("bot", 1)
 				_ = m.Snapshot()
 			}

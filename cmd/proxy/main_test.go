@@ -49,3 +49,16 @@ func TestReadyHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDefaultMaxTokens(t *testing.T) {
+	for raw, want := range map[string]int64{"": 4096, "1": 1, "8192": 8192} {
+		if got, err := parseDefaultMaxTokens(raw); err != nil || got != want {
+			t.Errorf("parseDefaultMaxTokens(%q) = %d, %v; want %d", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"0", "-5", "abc", "1.5", "99999999999999999999"} {
+		if _, err := parseDefaultMaxTokens(raw); err == nil {
+			t.Errorf("parseDefaultMaxTokens(%q) should fail", raw)
+		}
+	}
+}

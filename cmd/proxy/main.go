@@ -20,6 +20,9 @@
 //	                  (empty, and no BUDGET_SOURCE = watch-only: no keys checked,
 //	                  nothing blocked)
 //	LOG_FORMAT        "text" or "json"       (default "text")
+//	DEFAULT_MAX_TOKENS answer cap reserved for requests that set none
+//	                  (default 4096); like every cap, it is shortened to
+//	                  what is left in the budget
 //	OTEL_EXPORTER_OTLP_ENDPOINT
 //	                  where to send traces over OTLP/HTTP, for example
 //	                  http://jaeger:4318 (empty = no traces); the other
@@ -41,6 +44,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -137,9 +141,13 @@ func run() error {
 	}
 	logger.Info("tracing", slog.Bool("enabled", telemetry.TracingEnabled()))
 
+	defaultMax, err := parseDefaultMaxTokens(os.Getenv("DEFAULT_MAX_TOKENS"))
+	if err != nil {
+		return err
+	}
 	opts := proxy.Options{
 		Logger: logger, UpstreamKey: os.Getenv("UPSTREAM_API_KEY"),
-		Telemetry: metrics, Tracer: tracer,
+		Telemetry: metrics, Tracer: tracer, DefaultMaxTokens: defaultMax,
 	}
 	ready := func() bool { return true } // file and watch-only modes are ready at once
 	var mgr manager.Manager              // set only in Kubernetes mode
@@ -278,6 +286,18 @@ func budgetsHandler(s *state.State) http.Handler {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(s.Snapshot())
 	})
+}
+
+// parseDefaultMaxTokens reads DEFAULT_MAX_TOKENS; empty means the default.
+func parseDefaultMaxTokens(raw string) (int64, error) {
+	if raw == "" {
+		return proxy.DefaultMaxTokens, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("DEFAULT_MAX_TOKENS must be a whole number above 0, got %q", raw)
+	}
+	return n, nil
 }
 
 func parseUpstream(raw string) (*url.URL, error) {

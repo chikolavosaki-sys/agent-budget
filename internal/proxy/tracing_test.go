@@ -121,12 +121,11 @@ func TestTraceOnlyForCallsMade(t *testing.T) {
 
 	postChat(t, proxyURL, bearer("ab-wrong-SECRET")) // 401: no call
 	postChat(t, proxyURL, bearer(keyBot))            // 46 of 50 used
-	postChat(t, proxyURL, bearer(keyBot))            // 92 of 50 used (soft limit)
 	if status, _ := postChat(t, proxyURL, bearer(keyBot)); status != http.StatusTooManyRequests {
-		t.Fatalf("third call: status %d, want 429", status)
+		t.Fatalf("second call: status %d, want 429", status)
 	}
 	time.Sleep(50 * time.Millisecond) // give a wrong extra span time to show up
-	waitForSpans(t, rec, 2)
+	waitForSpans(t, rec, 1)
 }
 
 func TestTraceMarksFailures(t *testing.T) {

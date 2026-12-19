@@ -25,7 +25,8 @@ import (
 )
 
 // maxBodyBytes is the largest non-streaming response body we read into memory
-// to count tokens. Bigger bodies are still forwarded, just not counted.
+// to count tokens. Bigger bodies are still forwarded; their usage is unknown,
+// so the whole reservation is charged (fail closed).
 const maxBodyBytes = 10 << 20 // 10 MiB
 
 // maxRequestBytes is the largest request body we accept. We must read the
@@ -38,17 +39,20 @@ type Identifier interface {
 	Lookup(key string) (agents.Agent, bool)
 }
 
-// Budget decides whether an agent may send a request and records what it
-// spent. *meter.Meter implements it. Implementations must be safe for
-// concurrent use.
+// Budget holds tokens for a request before it is sent and charges the real
+// tokens afterwards, so parallel requests cannot overshoot a budget (D-010).
+// *meter.Meter implements it. Implementations must be safe for concurrent use.
 type Budget interface {
-	// Allow returns nil if the agent may send a request. Otherwise it returns
-	// an error wrapping meter.ErrOverBudget, meter.ErrUnknownAgent or
-	// meter.ErrNoBudget.
-	Allow(agent string) error
-	// Record adds the tokens a finished request used to the agent and its team.
-	Record(agent string, tokens int64)
+	// Reserve holds input + up to maxOutput tokens for the agent and its team.
+	// The granted answer size is Reservation.MaxOutput. Errors wrap
+	// meter.ErrOverBudget, meter.ErrUnknownAgent or meter.ErrNoBudget.
+	Reserve(agent string, input, maxOutput int64) (*meter.Reservation, error)
+	// Settle frees the reservation and charges the real tokens.
+	Settle(r *meter.Reservation, actual int64)
 }
+
+// DefaultMaxTokens is the answer size reserved when a request sets no cap.
+const DefaultMaxTokens = 4096
 
 // Telemetry explains spend (dashboards); it never blocks a request.
 // *telemetry.Metrics implements it. Implementations must be safe for
@@ -73,6 +77,9 @@ type Options struct {
 	UpstreamKey string
 	Telemetry   Telemetry    // nil = off
 	Tracer      trace.Tracer // one span per LLM call; nil = off
+	// DefaultMaxTokens caps the answer of requests that set no cap of their
+	// own (0 = DefaultMaxTokens). It is also shortened to fit the budget.
+	DefaultMaxTokens int64
 }
 
 // Proxy sits between an agent and an LLM provider. It finds out which agent is
@@ -86,6 +93,7 @@ type Proxy struct {
 	upstreamKey string
 	telemetry   Telemetry
 	tracer      trace.Tracer
+	defaultMax  int64
 }
 
 // New returns a Proxy that sends all requests to upstream
@@ -101,6 +109,9 @@ func New(upstream *url.URL, opts Options) (*Proxy, error) {
 	if opts.Tracer == nil {
 		opts.Tracer = noop.NewTracerProvider().Tracer("")
 	}
+	if opts.DefaultMaxTokens <= 0 {
+		opts.DefaultMaxTokens = DefaultMaxTokens
+	}
 	p := &Proxy{
 		logger:      opts.Logger,
 		agents:      opts.Agents,
@@ -108,6 +119,7 @@ func New(upstream *url.URL, opts Options) (*Proxy, error) {
 		upstreamKey: opts.UpstreamKey,
 		telemetry:   opts.Telemetry,
 		tracer:      opts.Tracer,
+		defaultMax:  opts.DefaultMaxTokens,
 	}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -140,6 +152,29 @@ type requestInfo struct {
 	operation string // kind of LLM call, see operation()
 	start     time.Time
 	stream    bool
+	outcome   *outcome // filled in while the answer comes back
+}
+
+// outcome records how a call ended, so the reservation can be settled with
+// the right charge. It is only touched by the goroutine serving the request.
+type outcome struct {
+	tokens int64 // real input + output tokens, from the usage
+	known  bool  // the usage was read
+	failed bool  // the provider answered 4xx/5xx, or could not be reached
+}
+
+// charge is what Settle charges for the call.
+func (o *outcome) charge(r *meter.Reservation) int64 {
+	switch {
+	case o.known:
+		return o.tokens // what the provider reported
+	case o.failed:
+		return 0 // providers do not bill failed calls
+	default:
+		// The usage never arrived (broken stream, the agent hung up, answer
+		// too big to read): fail closed and charge everything reserved.
+		return r.Tokens()
+	}
 }
 
 type requestInfoKey struct{}
@@ -147,7 +182,7 @@ type requestInfoKey struct{}
 // ServeHTTP implements http.Handler. It is the "gate": who are you, may you
 // spend more — and only then forward.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	info := requestInfo{operation: operation(r.URL.Path)}
+	info := requestInfo{operation: operation(r.URL.Path), outcome: &outcome{}}
 
 	if p.agents != nil {
 		agent, ok := p.agents.Lookup(bearerToken(r.Header.Get("Authorization")))
@@ -159,22 +194,37 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		info.agent, info.team = agent.Name, agent.Team
-
-		if err := p.budget.Allow(agent.Name); err != nil {
-			p.reject(w, r, info, err)
-			return
-		}
 	}
 
-	stream, ok := p.prepareBody(w, r)
+	q, ok := p.readRequest(w, r)
 	if !ok {
 		return
 	}
 
-	info.start, info.stream = time.Now(), stream
+	if p.budget != nil {
+		res, ok := p.reserve(w, r, info, q)
+		if !ok {
+			return
+		}
+		// Runs on every path from here on, so a reservation never leaks.
+		defer func() { p.budget.Settle(res, info.outcome.charge(res)) }()
+	}
+
+	body, err := q.encode()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	if len(body) == 0 {
+		r.Body = http.NoBody
+	}
+	r.Header.Del("Content-Length") // the transport sets it from r.ContentLength
+
+	info.start, info.stream = time.Now(), q.stream
 	// Requests refused above get no span: no LLM call was made.
 	ctx, span := telemetry.StartInference(r.Context(), p.tracer,
-		telemetry.Call{Agent: info.agent, Team: info.team, Operation: info.operation}, stream)
+		telemetry.Call{Agent: info.agent, Team: info.team, Operation: info.operation}, q.stream)
 	// rp.ServeHTTP returns only after the whole answer, stream included, was
 	// copied to the agent, so the span covers the full call.
 	defer span.End()
@@ -182,34 +232,59 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.rp.ServeHTTP(w, r.WithContext(ctx))
 }
 
-// prepareBody reads the request body, lets prepareRequest adjust it, and puts
-// the result back on r. It returns ok=false after writing an error response.
-func (p *Proxy) prepareBody(w http.ResponseWriter, r *http.Request) (stream, ok bool) {
+// readRequest reads and parses the request body. It returns ok=false after
+// writing an error response.
+func (p *Proxy) readRequest(w http.ResponseWriter, r *http.Request) (*llmRequest, bool) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	_ = r.Body.Close()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "could not read request body")
-		return false, false
+		return nil, false
 	}
 	if len(body) > maxRequestBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large",
 			fmt.Sprintf("request body is larger than %d bytes", maxRequestBytes))
-		return false, false
+		return nil, false
 	}
-	if len(body) == 0 {
-		r.Body, r.ContentLength = http.NoBody, 0
-		return false, true
-	}
-
-	body, stream, err = prepareRequest(body)
+	q, err := parseRequest(body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return false, false
+		return nil, false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	r.ContentLength = int64(len(body))
-	r.Header.Del("Content-Length") // the transport sets it from r.ContentLength
-	return stream, true
+	return q, true
+}
+
+// reserve holds the request's worst case in the agent's and team's budgets
+// and shortens the answer cap to what is left (D-010). It returns ok=false
+// after writing an error response; then nothing stays reserved.
+func (p *Proxy) reserve(w http.ResponseWriter, r *http.Request, info requestInfo, q *llmRequest) (*meter.Reservation, bool) {
+	perChoice, choices, err := q.askedOutput(info.operation, p.defaultMax)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return nil, false
+	}
+	res, err := p.budget.Reserve(info.agent, q.inputEstimate(), perChoice*choices)
+	if err != nil {
+		p.reject(w, r, info, err)
+		return nil, false
+	}
+	if perChoice == 0 {
+		return res, true // no answer to cap (embeddings, unknown operations)
+	}
+	granted := res.MaxOutput / choices
+	if granted < 1 {
+		p.budget.Settle(res, 0)
+		p.reject(w, r, info, fmt.Errorf("agent %q: no tokens left for %d answers: %w",
+			info.agent, choices, meter.ErrOverBudget))
+		return nil, false
+	}
+	if granted < perChoice {
+		p.logger.InfoContext(r.Context(), "answer limited to fit the budget",
+			slog.String("agent", info.agent), slog.String("team", info.team),
+			slog.Int64("asked", perChoice), slog.Int64("granted", granted))
+	}
+	q.setMaxOutput(info.operation, granted)
+	return res, true
 }
 
 // operation names the kind of LLM call from its path. Unknown paths become
@@ -285,7 +360,7 @@ func (p *Proxy) recordUsage(resp *http.Response) error {
 		resp.Body = newUsageStreamReader(resp.Body, func(u Usage, found bool) {
 			attrs = append(attrs, durationAttr(info))
 			if !found {
-				p.logger.WarnContext(ctx, "stream ended without usage: tokens not counted", attrs...)
+				p.logger.WarnContext(ctx, "stream ended without usage: charging the reservation", attrs...)
 				return
 			}
 			p.account(ctx, info, u, attrs)
@@ -303,13 +378,14 @@ func (p *Proxy) recordUsage(resp *http.Response) error {
 	if len(body) > maxBodyBytes {
 		// Too big to count: glue the part we read back onto the rest.
 		resp.Body = readCloser{io.MultiReader(bytes.NewReader(body), orig), orig}
-		p.logger.WarnContext(ctx, "response too large: tokens not counted", attrs...)
+		p.logger.WarnContext(ctx, "response too large to read usage: charging the reservation", attrs...)
 		return nil
 	}
 	_ = orig.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 
 	if resp.StatusCode != http.StatusOK {
+		info.outcome.failed = true
 		telemetry.SpanError(ctx, strconv.Itoa(resp.StatusCode))
 		p.logger.WarnContext(ctx, "llm request failed upstream", attrs...)
 		return nil
@@ -318,19 +394,18 @@ func (p *Proxy) recordUsage(resp *http.Response) error {
 	usage, err := ParseUsage(body)
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
-		p.logger.WarnContext(ctx, "llm request: could not read token usage", attrs...)
+		p.logger.WarnContext(ctx, "could not read token usage: charging the reservation", attrs...)
 		return nil
 	}
 	p.account(ctx, info, usage, attrs)
 	return nil
 }
 
-// account charges the tokens to the agent and its team, reports them to
+// account records the real tokens for the reservation, reports them to
 // telemetry, and writes the "llm request" log line.
 func (p *Proxy) account(ctx context.Context, info requestInfo, u Usage, attrs []any) {
-	if p.budget != nil && info.agent != "" {
-		p.budget.Record(info.agent, int64(u.InputTokens)+int64(u.OutputTokens))
-	}
+	info.outcome.tokens = int64(u.InputTokens) + int64(u.OutputTokens)
+	info.outcome.known = true
 	telemetry.SpanUsage(ctx, u.Model, u.InputTokens, u.OutputTokens)
 	if p.telemetry != nil {
 		p.telemetry.Tokens(ctx, telemetry.Call{
@@ -360,6 +435,9 @@ func (p *Proxy) handleError(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	telemetry.SpanError(r.Context(), "upstream_unreachable")
+	if info, ok := r.Context().Value(requestInfoKey{}).(requestInfo); ok {
+		info.outcome.failed = true // the provider never answered
+	}
 	p.logger.ErrorContext(r.Context(), "upstream unreachable",
 		slog.String("path", r.URL.Path), slog.String("error", err.Error()))
 	w.Header().Set("Content-Type", "application/json")

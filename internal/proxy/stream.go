@@ -2,59 +2,10 @@ package proxy
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"sync"
 )
-
-// prepareRequest looks at a request body before it is forwarded.
-//
-// If the body is a JSON object, it is re-encoded so that the provider receives
-// exactly what we inspected (for example, a duplicated "stream" key cannot be
-// read one way by us and another way by the provider). If the request asks for
-// a streamed answer ("stream": true), it also sets
-// stream_options.include_usage = true, so the provider sends a final chunk with
-// the token usage of the whole request.
-//
-// Bodies that are not a JSON object are returned unchanged.
-func prepareRequest(body []byte) (out []byte, stream bool, err error) {
-	var obj map[string]json.RawMessage
-	if json.Unmarshal(body, &obj) != nil || obj == nil {
-		return body, false, nil
-	}
-
-	if raw, ok := obj["stream"]; ok {
-		_ = json.Unmarshal(raw, &stream) // not a bool → not a stream
-	}
-	if stream {
-		opts := map[string]json.RawMessage{}
-		if raw, ok := obj["stream_options"]; ok && string(raw) != "null" {
-			if err := json.Unmarshal(raw, &opts); err != nil {
-				return nil, true, fmt.Errorf("stream_options must be a JSON object: %w", err)
-			}
-		}
-		opts["include_usage"] = json.RawMessage("true")
-		if obj["stream_options"], err = marshalNoEscape(opts); err != nil {
-			return nil, true, err
-		}
-	}
-
-	out, err = marshalNoEscape(obj)
-	return out, stream, err
-}
-
-// marshalNoEscape is json.Marshal without turning <, > and & into < etc.,
-// so prompts keep their original characters.
-func marshalNoEscape(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, fmt.Errorf("encode request body: %w", err)
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
 
 // maxSSELine is the longest Server-Sent Events line we keep in memory while
 // looking for usage. Longer lines are passed through but not inspected.

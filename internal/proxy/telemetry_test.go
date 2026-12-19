@@ -46,8 +46,8 @@ func TestMetricsCountTokensAndBlocks(t *testing.T) {
 	provider := &countingProvider{response: fakeAnswer} // 12 in + 34 out
 	proxyURL, page := metricsSetup(t, provider.ServeHTTP)
 
-	// bot has 50 tokens: 46 used, 92 used, then blocked.
-	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+	// bot has 50 tokens: 46 used, then the next call does not fit.
+	for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		if got, _ := postChat(t, proxyURL, bearer(keyBot)); got != want {
 			t.Fatalf("request %d: status %d, want %d", i+1, got, want)
 		}
@@ -58,7 +58,7 @@ func TestMetricsCountTokensAndBlocks(t *testing.T) {
 	}
 
 	p := page()
-	for metric, want := range map[string]string{inputTotal: " 24", outputTotal: " 68", blockedTotal: " 1"} {
+	for metric, want := range map[string]string{inputTotal: " 12", outputTotal: " 34", blockedTotal: " 1"} {
 		line := metricLine(p, metric, "bot")
 		if !strings.HasSuffix(line, want) || !strings.Contains(line, `agentbudget_team="pay"`) {
 			t.Errorf("%s for bot = %q, want team pay and value%s", metric, line, want)

@@ -66,11 +66,13 @@ func (s *State) Lookup(key string) (agents.Agent, bool) {
 	return reg.Lookup(key)
 }
 
-// Allow reports whether agent may send another request.
-func (s *State) Allow(agent string) error { return s.meter.Allow(agent) }
+// Reserve holds tokens for one request of agent (see meter.Meter.Reserve).
+func (s *State) Reserve(agent string, input, maxOutput int64) (*meter.Reservation, error) {
+	return s.meter.Reserve(agent, input, maxOutput)
+}
 
-// Record adds tokens to agent and its team.
-func (s *State) Record(agent string, tokens int64) { s.meter.Record(agent, tokens) }
+// Settle ends a reservation and charges the real tokens.
+func (s *State) Settle(r *meter.Reservation, actual int64) { s.meter.Settle(r, actual) }
 
 // Snapshot returns the current usage of every team and agent.
 func (s *State) Snapshot() meter.Snapshot { return s.meter.Snapshot() }

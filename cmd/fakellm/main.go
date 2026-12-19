@@ -7,6 +7,9 @@
 //
 // With "stream": true it sends the reply word by word as Server-Sent Events,
 // and, if stream_options.include_usage is true, a final chunk with the usage.
+//
+// Like a real model it obeys max_completion_tokens (or max_tokens): a longer
+// reply is cut and finish_reason becomes "length".
 package main
 
 import (
@@ -21,9 +24,11 @@ import (
 )
 
 type chatRequest struct {
-	Model         string `json:"model"`
-	Stream        bool   `json:"stream"`
-	StreamOptions struct {
+	Model               string `json:"model"`
+	Stream              bool   `json:"stream"`
+	MaxTokens           int    `json:"max_tokens"`
+	MaxCompletionTokens int    `json:"max_completion_tokens"`
+	StreamOptions       struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
 	Messages []struct {
@@ -58,12 +63,12 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 	for _, m := range req.Messages {
 		promptChars += len(m.Content)
 	}
-	answer := "Hello from fakellm! This is a pretend answer."
+	answer, finish := cut("Hello from fakellm! This is a pretend answer.", req.maxTokens())
 	in, out := max(1, promptChars/4), max(1, len(answer)/4)
 	usage := map[string]int{"prompt_tokens": in, "completion_tokens": out, "total_tokens": in + out}
 
 	if req.Stream {
-		streamAnswer(w, req, answer, usage)
+		streamAnswer(w, req, answer, finish, usage)
 		return
 	}
 
@@ -76,14 +81,32 @@ func handleChat(w http.ResponseWriter, r *http.Request) {
 		"choices": []map[string]any{{
 			"index":         0,
 			"message":       map[string]string{"role": "assistant", "content": answer},
-			"finish_reason": "stop",
+			"finish_reason": finish,
 		}},
 		"usage": usage,
 	})
 }
 
+// maxTokens is the answer cap the request asked for; 0 = none.
+// max_completion_tokens wins over max_tokens, as with Ollama.
+func (r chatRequest) maxTokens() int {
+	if r.MaxCompletionTokens > 0 {
+		return r.MaxCompletionTokens
+	}
+	return max(r.MaxTokens, 0)
+}
+
+// cut shortens answer to about limit tokens (4 characters each) and returns
+// the finish reason: "length" when it was cut, "stop" otherwise.
+func cut(answer string, limit int) (string, string) {
+	if limit <= 0 || len(answer) <= limit*4 {
+		return answer, "stop"
+	}
+	return answer[:limit*4], "length"
+}
+
 // streamAnswer sends the answer one word at a time, like a real LLM typing.
-func streamAnswer(w http.ResponseWriter, req chatRequest, answer string, usage map[string]int) {
+func streamAnswer(w http.ResponseWriter, req chatRequest, answer, finish string, usage map[string]int) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)
@@ -99,8 +122,13 @@ func streamAnswer(w http.ResponseWriter, req chatRequest, answer string, usage m
 		flusher.Flush()
 	}
 
-	for _, word := range strings.SplitAfter(answer, " ") {
-		chunk := map[string]any{"choices": []map[string]any{{"index": 0, "delta": map[string]string{"content": word}}}}
+	words := strings.SplitAfter(answer, " ")
+	for i, word := range words {
+		choice := map[string]any{"index": 0, "delta": map[string]string{"content": word}}
+		if i == len(words)-1 {
+			choice["finish_reason"] = finish
+		}
+		chunk := map[string]any{"choices": []map[string]any{choice}}
 		if req.StreamOptions.IncludeUsage {
 			chunk["usage"] = nil
 		}

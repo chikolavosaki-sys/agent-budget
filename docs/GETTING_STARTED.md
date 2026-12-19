@@ -184,7 +184,7 @@ make demo-observe   # like `make demo`, but installs config/observability
 make kind-ports     # keep this terminal open; Ctrl+C closes all four tunnels
 ```
 
-`kind-ports` opens the proxy on `localhost:8080` too. In another terminal, send a few requests as in Option A — run this 5 times:
+`kind-ports` opens the proxy on `localhost:8080` too. In another terminal, send a few requests as in Option A — run this 3 times:
 
 ```bash
 curl -s localhost:8080/v1/chat/completions \
@@ -192,7 +192,7 @@ curl -s localhost:8080/v1/chat/completions \
   -d '{"model":"demo","messages":[{"role":"user","content":"Explain Kubernetes in one line please, simply."}]}'
 ```
 
-The fifth is blocked (`429`). Now look:
+The third is blocked (`429`). Now look:
 
 - **Grafana** (http://localhost:3000) opens on the dashboard: tokens by team, tokens by agent, requests blocked (`429`) by agent, and two graphs (tokens per minute by agent, blocked requests per minute by team). It refreshes every 10 s. You can view without logging in; the admin login is Grafana's default `admin` / `admin`.
 - **Jaeger** (http://localhost:16686): pick service **agent-budget-proxy** → *Find Traces*. Each call is one span named `chat` with `gen_ai.agent.name`, `agentbudget.team`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`. Calls refused with `401` or `429` have no span: the LLM was never called.
@@ -283,13 +283,15 @@ Most OpenAI SDKs only need two settings: base URL `http://<proxy>:8080/v1` and A
 |---|---|---|
 | Key is valid and budgets have tokens left | the provider's answer | — |
 | No key, or a key the proxy does not know | `401 Unauthorized` | `invalid_api_key` |
-| The agent's own budget is used up | `429 Too Many Requests` | `budget_exceeded` (message names the **agent**) |
-| The agent's team budget is used up | `429 Too Many Requests` | `budget_exceeded` (message names the **team**) |
+| Less is left than the agent asked for | the provider's answer, **shortened** (`finish_reason: "length"`) | — |
+| The agent's own budget cannot hold the prompt | `429 Too Many Requests` | `budget_exceeded` (message names the **agent**) |
+| The agent's team budget cannot hold the prompt | `429 Too Many Requests` | `budget_exceeded` (message names the **team**) |
+| `n` or `best_of` above 128, or a `max_tokens` that is not a whole number | `400 Bad Request` | `invalid_request` |
 
 The error body uses the same shape as OpenAI errors, so agent SDKs show the message:
 
 ```json
-{"error":{"code":"budget_exceeded","message":"team \"payments\" used 110 of 100 tokens: over token budget","type":"budget_exceeded"}}
+{"error":{"code":"budget_exceeded","message":"agent \"refund-bot\": team \"payments\" has only 12 tokens left, the prompt needs about 13: over token budget","type":"budget_exceeded"}}
 ```
 
 ### Watching spend live
@@ -301,18 +303,18 @@ watch -n1 curl -s localhost:8080/budgets
 ```json
 {
   "teams": [
-    { "name": "payments", "used": 110, "limit": 100,  "remaining": 0 },
-    { "name": "search",   "used": 22,  "limit": 1000, "remaining": 978 }
+    { "name": "payments", "used": 88, "reserved": 0, "limit": 100,  "remaining": 12 },
+    { "name": "search",   "used": 22, "reserved": 0, "limit": 1000, "remaining": 978 }
   ],
   "agents": [
-    { "name": "invoice-bot", "team": "payments", "used": 66, "limit": 50, "remaining": 0 },
-    { "name": "refund-bot",  "team": "payments", "used": 44 },
-    { "name": "search-bot",  "team": "search",   "used": 22 }
+    { "name": "invoice-bot", "team": "payments", "used": 44, "reserved": 0, "limit": 50, "remaining": 6 },
+    { "name": "refund-bot",  "team": "payments", "used": 44, "reserved": 0 },
+    { "name": "search-bot",  "team": "search",   "used": 22, "reserved": 0 }
   ]
 }
 ```
 
-Agents without their own budget show only `used`.
+`reserved` is what calls **still running** hold right now; it goes back to 0 when they finish. `remaining` = limit − used − reserved. Agents without their own budget show no `limit` or `remaining`.
 
 For charts over time, see [Option E](#option-e--see-it-prometheus-jaeger-and-grafana).
 
@@ -356,13 +358,14 @@ LOG_FORMAT=json UPSTREAM_URL=http://localhost:9090 ./bin/proxy
 |---|---|---|
 | `agents loaded` | INFO | Startup: number of teams and agents, and whether `UPSTREAM_API_KEY` is set |
 | `AGENTS_FILE is empty: watch-only mode…` | WARN | Startup: no keys checked, nothing blocked |
-| `llm request` | INFO | Success; tokens counted and added to the agent and its team |
+| `llm request` | INFO | Success; the real tokens are charged to the agent and its team, and the rest of the reservation is freed |
 | `request rejected: missing or unknown virtual key` | WARN | 401; the key itself is never logged |
-| `request blocked` | WARN | Agent or team over budget (429); provider not called |
+| `answer limited to fit the budget` | INFO | The answer cap was lowered from `asked` to `granted` tokens, so it fits what is left |
+| `request blocked` | WARN | Not enough left in the agent's or team's budget for this prompt (429); provider not called |
 | `llm request failed upstream` | WARN | Provider returned a non-200 status (passed back to the agent as-is) |
-| `llm request: could not read token usage` | WARN | 200 OK but no readable `usage` in the body |
-| `stream ended without usage: tokens not counted` | WARN | A stream finished (or broke) without a usage chunk |
-| `response too large: tokens not counted` | WARN | Body over 10 MiB — passed through, not counted |
+| `could not read token usage: charging the reservation` | WARN | 200 OK but no readable `usage` in the body; everything reserved is charged |
+| `stream ended without usage: charging the reservation` | WARN | A stream finished (or broke) without a usage chunk; everything reserved is charged |
+| `response too large to read usage: charging the reservation` | WARN | Body over 10 MiB — passed through; everything reserved is charged |
 | `upstream unreachable` | ERROR | Provider is down; agent receives `502 Bad Gateway` |
 
 ## Troubleshooting

@@ -13,6 +13,17 @@ Format:
 - Status: accepted | superseded by D-<n>
 ```
 
+## D-010: Hard limit — reserve before the call, settle after, shorten the answer to fit (2026-12-19)
+- Context: the soft limit (D-005) checked "is anything left?" before a call and counted after it. Parallel requests all passed before any was counted, so a budget could be overshot by (requests in flight × tokens per request); the demo ended at 66 of 50.
+- Options considered:
+  - When less is left than the agent asks for: refuse the call / **shorten the answer to what is left** (lower `max_completion_tokens`).
+  - Request without its own cap: refuse / reserve a fixed default and write it into the request. → **default `DEFAULT_MAX_TOKENS` = 4096**, shortened like any cap.
+  - Usage never arrives (stream breaks, agent hangs up, unreadable body): charge 0 / **charge the whole reservation**.
+  - Prompt size: real tokenizer (new dependency, per model) / **estimate: text bytes ÷ 4**.
+- Decision: `Meter.Reserve(agent, input, maxOutput)` checks the agent's own budget and its team's, counting other calls' reservations, and reserves `input + min(maxOutput, left − input)` on both under one lock; it fails when nothing is left or the prompt alone does not fit, and the message names the budget that ran out. The proxy writes the granted cap into the request (`max_completion_tokens` for chat, `max_tokens` for completions, or every cap field the agent sent; divided by `n` / `best_of`, at most 128). `Settle` runs in a `defer` and charges the real usage, 0 when the provider answered with an error or was unreachable, or the whole reservation when the usage is unknown. `/budgets` shows `reserved`; `Allow` is removed.
+- Why: `used + reserved ≤ limit` now holds at every moment, proven by tests with a watcher goroutine and 100 parallel workers. Shortening instead of refusing lets an agent use its last tokens (the answer ends with `finish_reason: "length"`). Fail closed for unknown usage follows CLAUDE.md. The OpenAI spec says `max_completion_tokens` includes reasoning tokens, and that chat `max_tokens` is deprecated and does not work with o-series models (https://github.com/openai/openai-openapi), so we add `max_completion_tokens` when the agent sent no cap; Ollama reads both, a positive `max_completion_tokens` first (https://docs.ollama.com/api/openai-compatibility). Trade-offs we accept: the prompt is an estimate, so a prompt bigger than estimated can still overshoot by the difference; near the end of a budget, one request without its own cap holds everything left until it finishes, so parallel calls get `429` meanwhile; an agent's call shorter than it asked for may surprise it; images count as their base64 text (blocked early); `/v1/responses` is not counted or capped yet (IDEA-5). LiteLLM also reserves per request (since v1.84.0) — reservation is correctness, not our differentiator; ours is reserving on agent and team at once. In-memory only: shared reservations are M5.
+- Status: accepted
+
 ## D-009: M4 observability — OpenTelemetry GenAI metrics on /metrics, traces over OTLP, Grafana for metrics only (2026-12-18)
 - Context: M4 must show who spent what (per team and per agent) and what happened to a single LLM call, without weakening enforcement or leaking prompts and keys.
 - Options considered:
@@ -48,7 +59,7 @@ Format:
 - Options considered: block streaming when budgets are on / estimate tokens from the streamed text / ask the provider for usage with `stream_options.include_usage` and read the final chunk.
 - Decision: the proxy sets `stream_options.include_usage = true` on streamed requests and wraps the SSE response in a reader that passes bytes through immediately and records the usage chunk at the end. Every JSON-object request body is re-encoded so the provider sees exactly what the proxy inspected. Request bodies are capped at 32 MiB (`413`).
 - Why: exact provider numbers, no added latency, agents keep streaming. Trade-offs we accept: the agent receives one extra chunk it did not ask for (empty `choices`, per the OpenAI spec: https://github.com/openai/openai-openapi); providers that reject `stream_options` will fail streamed requests; a stream that breaks before the usage chunk is not counted (logged as WARN); key order of the request JSON may change.
-- Status: accepted
+- Status: accepted; "a stream that breaks before the usage chunk is not counted" changed by D-010 (the reservation is charged)
 
 ## D-005: M1 budget enforcement — team header, in-memory soft limit, fail closed (2026-11-19)
 - Context: M1 must block a team that has used its token budget, before M2 (real agent identity) and M5 (durable storage) exist.
@@ -60,7 +71,7 @@ Format:
   - Storage: Go map + `sync.Mutex` / `sync.Map` / atomics per team. → **map + mutex**.
 - Decision: as marked above. Over budget → `429 budget_exceeded` in the OpenAI error shape.
 - Why: smallest design that blocks real overspending and is easy to reason about. Trade-offs we accept: overshoot up to (in-flight requests × tokens per request); any agent can claim any team; counters reset on restart; streaming requests are not counted (IDEA-1). Mutex chosen over `sync.Map` because `Allow` must read the limit and the usage together, consistently.
-- Status: accepted; team identity via `X-Budget-Team` superseded by D-007
+- Status: accepted; team identity via `X-Budget-Team` superseded by D-007; soft limit superseded by D-010
 
 ## D-004: Pin `go 1.26` in go.mod and require golangci-lint ≥ 2.15 (2026-11-19)
 - Context: the dev machine has Go 1.27.4; golangci-lint 2.10.1 panics on Go 1.27 standard-library export data.

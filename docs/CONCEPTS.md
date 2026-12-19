@@ -106,10 +106,18 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 **`defer`** — Runs a line when the function returns, however it returns. `defer m.mu.Unlock()` makes sure we never forget to unlock.
 *Analogy:* "switch off the lights when you leave" — written on the door, so it happens on every exit.
 
-**Check-then-act** — Checking a condition and acting on it as two separate steps; the world can change in between. Our budget check is check-then-act, which is why the limit is *soft*.
-*Analogy:* you check the cinema app — 1 seat left — but by the time you pay, someone else booked it.
+**Check-then-act** — Checking a condition and acting on it as two separate steps; the world can change in between. Until IDEA-2 our budget check was check-then-act, which made the limit *soft*: parallel requests could all pass before any was counted. The fix is to check and reserve in **one** step, under one lock.
+*Analogy:* you check the cinema app — 1 seat left — but by the time you pay, someone else booked it. Fixed by holding the seat for you while you pay.
 
-**Interface** — A Go type that lists methods, not data. Our proxy depends on a `Budget` interface (`Allow`, `Record`), not on the meter itself, so tests or a future Redis meter can plug in.
+**Reservation (reserve → settle)** — Before a call, hold its worst case (prompt + longest answer) so no one else can spend it; after the call, replace the hold with the real number and free the rest. If the real number never arrives, the whole hold is charged (*fail closed*). Also called *two-phase accounting*.
+*Analogy:* a hotel blocks ₹5000 on your card at check-in and charges the real bill at check-out.
+
+**Leak (of a reservation)** — A hold that is never settled, so its tokens stay blocked forever. We prevent it by settling in a `defer`, and tests check that `reserved` is 0 after every kind of ending.
+*Analogy:* a library book that was never returned — nobody else can borrow it.
+
+**`max_tokens` / `max_completion_tokens`** — The longest answer (in tokens) the model may write. When it is reached, the model stops and says `finish_reason: "length"`. The proxy lowers this number to what is left in the budget.
+
+**Interface** — A Go type that lists methods, not data. Our proxy depends on a `Budget` interface (`Reserve`, `Settle`), not on the meter itself, so tests or a future Redis meter can plug in.
 *Analogy:* a phone charger port — any charger that fits the shape works.
 
 **Sentinel error / `errors.Is`** — A named error value (`ErrOverBudget`) that callers can test for, even after it has been wrapped with more detail via `fmt.Errorf("...: %w", err)`.

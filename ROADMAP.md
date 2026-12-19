@@ -2,7 +2,8 @@
 
 ## Next
 
-- [ ] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget (hard limit). Then M5.
+- [x] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget (hard limit). *(done 2026-12-19 — answers shortened to what is left, `DEFAULT_MAX_TOKENS`, `reserved` in `/budgets`; see D-010)*
+- [ ] M5 — durable counters and two replicas; reservations must work in shared storage too.
 
 ## Milestones
 

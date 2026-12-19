@@ -74,38 +74,48 @@ flowchart LR
 
 The agents file holds only hashes, so reading it does not reveal any key. And because the agent is found **from the key**, an agent cannot claim to be someone else or charge another team — the problem the M1 `X-Budget-Team` header had.
 
-### 3b. May they spend more?
+### 3b. Read the body
+
+`readRequest` reads the whole request body (max 32 MiB, else `413`) and `parseRequest` (`internal/proxy/request.go`) looks inside:
+
+- If the body is a JSON object, it is **re-encoded**, so the provider receives exactly what we inspected. (Example attack it stops: `{"stream":false,"stream":true}` — if we read the last key but the provider read the first, a stream could slip through uncounted. This class of bug is called a *parser differential*.)
+- If `"stream": true`, it sets `stream_options.include_usage = true`. Without this, the provider sends **no** usage in a stream and we could not count it.
+
+The body is read **before** the budget check, because the check needs two things from it: how big the prompt is, and how long an answer the agent asks for.
+
+### 3c. Reserve: may they spend this much? (IDEA-2)
+
+Before the request leaves, the proxy **reserves** its worst case — like a hotel that blocks ₹5000 on your card at check-in and charges the real bill at check-out ([D-010](DECISIONS.md)):
 
 ```go
-if err := p.budget.Allow(agent.Name); err != nil {
+perChoice, choices, err := q.askedOutput(info.operation, p.defaultMax) // max_tokens, n
+res, err := p.budget.Reserve(info.agent, q.inputEstimate(), perChoice*choices)
+if err != nil {
     p.reject(w, r, info, err) // 429 — the LLM is never called
     return
 }
+defer func() { p.budget.Settle(res, info.outcome.charge(res)) }() // runs on every path
+q.setMaxOutput(info.operation, res.MaxOutput/choices)              // the answer must fit
 ```
 
-The meter checks **two** budgets — like pocket money and the family's monthly budget: if either is empty, no more spending.
+1. **Prompt estimate.** `inputEstimate` counts the bytes of text in `messages`, `prompt` or `input` and divides by 4 (a rule of thumb for English). The provider's real count replaces it later.
+2. **Answer size.** `max_completion_tokens`, else `max_tokens`, else `DEFAULT_MAX_TOKENS` (4096). Zero, negative or `null` count as "not set": some servers read 0 as "no limit". `n` (or `best_of`) answers multiply it; more than 128 is refused with `400`.
+3. **One lock, two budgets.** The meter checks the agent's own budget **and** its team's, counting tokens already reserved by requests still running, and reserves in the same step.
+4. **Shorten instead of refuse.** If less is left than the agent asked for, the answer cap is lowered to what is left, and the proxy writes it into the request (`max_completion_tokens` for chat, `max_tokens` for completions, or whichever fields the agent sent). The provider then stops at the cap and says `finish_reason: "length"`. The proxy logs `INFO answer limited to fit the budget asked=… granted=…`.
 
 ```mermaid
 flowchart TD
-    Q["Allow(agent)"] --> K{"agent known?"}
+    Q["Reserve(agent, prompt estimate, answer size)"] --> K{"agent known?"}
     K -- no --> F["refuse<br/>(fail closed)"]
-    K -- yes --> A{"agent has own budget<br/>and used ≥ it?"}
-    A -- yes --> T1["429 — message names the agent"]
-    A -- no --> T{"team used ≥ team budget?"}
-    T -- yes --> T2["429 — message names the team"]
-    T -- no --> G["✅ forward to the LLM"]
+    K -- yes --> L["left = the smaller of<br/>agent: limit − used − reserved<br/>team: limit − used − reserved"]
+    L --> E{"left > 0 and<br/>prompt fits?"}
+    E -- no --> T["429 — message names the budget that ran out"]
+    E -- yes --> G["answer = min(asked, left − prompt)<br/>reserve prompt + answer<br/>✅ forward with the new cap"]
 ```
 
 Blocking here, **before** forwarding, is the whole point: a blocked request costs zero tokens.
 
-The proxy then puts a small `requestInfo{agent, team, start, stream}` into the request's **context** — a bag of values that travels with the request — so the response side knows whom to charge and how long the LLM took.
-
-### 3c. Prepare the body
-
-`prepareBody` reads the whole request body (max 32 MiB, else `413`) and calls `prepareRequest` (`internal/proxy/stream.go`):
-
-- If the body is a JSON object, it is **re-encoded**, so the provider receives exactly what we inspected. (Example attack it stops: `{"stream":false,"stream":true}` — if we read the last key but the provider read the first, a stream could slip through uncounted. This class of bug is called a *parser differential*.)
-- If `"stream": true`, it sets `stream_options.include_usage = true`. Without this, the provider sends **no** usage in a stream and we could not count it.
+The proxy then puts a small `requestInfo{agent, team, start, stream, outcome}` into the request's **context** — a bag of values that travels with the request — so the response side knows how the call ended and how long the LLM took.
 
 ### 4. Rewrite and forward
 
@@ -149,7 +159,7 @@ flowchart TD
     C --> O{"Status 200?"}
     O -- no --> W3["WARN: failed upstream"]
     O -- yes --> P["ParseUsage(body)"]
-    P --> R2["Record(team, input + output)"]
+    P --> R2["outcome = input + output<br/>(charged by Settle)"]
     R2 --> OK["INFO: team, model, input_tokens,<br/>output_tokens, duration_ms"]
 ```
 
@@ -188,7 +198,7 @@ sequenceDiagram
         RP->>A: flush
     end
     LLM->>R: end of stream (EOF)
-    R->>R: onDone(last usage) → Record(team, tokens)
+    R->>R: onDone(last usage) → outcome = tokens
 ```
 
 Details that matter:
@@ -196,7 +206,7 @@ Details that matter:
 - **Lines can be cut in half.** One `Read` may end in the middle of a line. The unfinished part waits in `pending` until its `\n` arrives. A test reads the stream **one byte at a time** to prove this works.
 - **Memory is bounded.** A line longer than 1 MiB is passed through but not inspected.
 - **Counted exactly once.** `onDone` runs on end-of-stream, on a read error or on `Close` — whichever comes first — guarded by `sync.Once`.
-- **Broken streams.** If the agent hangs up or the connection breaks before the usage chunk, nothing is counted and the proxy logs `WARN stream ended without usage`. The spec warns about this case too.
+- **Broken streams.** If the agent hangs up or the connection breaks before the usage chunk, the real count is unknown. The proxy logs `WARN stream ended without usage` and charges **everything it reserved** (fail closed, D-010). The spec warns about this case too.
 
 ### 7. Back to the agent
 
@@ -204,7 +214,7 @@ The proxy writes the identical status, headers and body back on the agent's TCP 
 
 ### 8. Memory, not a database
 
-The meter keeps Go maps in RAM: limits and used tokens per team and per agent. Nothing is written to disk, so **restarting the proxy resets every counter**. A database (Redis or Postgres) arrives in M5.
+The meter keeps Go maps in RAM: limits, used tokens and reserved tokens per team and per agent. Nothing is written to disk, so **restarting the proxy resets every counter**. A database (Redis or Postgres) arrives in M5.
 
 ---
 
@@ -237,24 +247,47 @@ func (m *Meter) Record(agent string, tokens int64) {
 
 Both counters change under **one** lock, so nobody can ever see the agent's tokens added but the team's not yet.
 
-Every method that touches the maps (`Allow`, `Record`, `Snapshot`) takes the same lock.
+Every method that touches the maps (`Reserve`, `Settle`, `Record`, `Snapshot`) takes the same lock.
 
 **Proof:** `TestConcurrentRecord` runs 100 goroutines × 1000 updates. With the lock removed, `go test -race` reports 8 data races and the runtime crashes. With the lock, the total is exact every time.
 
-## Why the limit is soft
+## Reserve, then settle (the hard limit)
 
-The gate checks **before** the request; tokens are added **after** the answer. In between, the meter does not know how many tokens the request will use.
+Until IDEA-2 the limit was **soft**: the gate only asked "is anything left?" before a request and added the tokens after the answer. Two problems came from that gap (*check-then-act*):
 
 ```text
-limit 50 │ request 1: used 0  → allowed → +22 → used 22
-         │ request 2: used 22 → allowed → +22 → used 44
-         │ request 3: used 44 → allowed → +22 → used 66   ← over by 16
-         │ request 4: used 66 → 429
+soft limit 50 │ request 1: used 0  → allowed → +22 → used 22
+              │ request 2: used 22 → allowed → +22 → used 44
+              │ request 3: used 44 → allowed → +22 → used 66   ← over by 16
 ```
 
-Also, if 10 requests from one agent arrive at the same time, all 10 may pass the gate before any of them records tokens. So the overshoot is at most *(requests in flight) × (tokens per request)*.
+and 10 requests arriving together all passed the gate before any of them was counted.
 
-This is the classic **check-then-act** problem. It is accepted for now (D-005). A fix — *reserve* tokens before the call using the request's `max_tokens`, then settle the real amount after — is [IDEA-2](../research/IDEAS.md).
+Now every request holds its worst case **inside the same lock** that checks the budget, so the next request already sees it:
+
+```text
+hard limit 50 │ request 1: left 50 → reserve 13 + 37 → answer 22 → settle: used 22, reserved 0
+              │ request 2: left 28 → reserve 13 + 15 → answer 22 → settle: used 44, reserved 0
+              │ request 3: left 6  → prompt needs about 13 → 429 (nothing reserved)
+```
+
+**What `Settle` charges** (`outcome.charge`):
+
+| How the call ended | Charged |
+|---|---|
+| `200` and the usage was read | the real tokens |
+| provider answered `4xx` / `5xx`, or was unreachable | 0 — providers do not bill failed calls |
+| usage unknown: stream broke, agent hung up, answer too big to read | **everything reserved** (fail closed) |
+
+`Settle` runs in a `defer`, so it also runs after an error or a panic; a reservation can never stay behind (*leak*). It ignores a second call for the same reservation.
+
+**What is still not exact:**
+
+- The **prompt** is only estimated. If the real prompt is bigger than the estimate (other languages, unusual text), the real count is charged and the budget can go over by that difference. Images inside a request are counted as text (their base64 data), so they are over-estimated and blocked early: the safe direction.
+- A request **without its own cap** reserves up to `DEFAULT_MAX_TOKENS`, shortened to what is left. Near the end of a budget, one such request can hold everything that is left until it finishes, so parallel requests of the same team get `429` meanwhile. Agents that send `max_tokens` avoid this.
+- In-memory only, one replica: the same reservations must work in shared storage in M5.
+
+**Proof:** `TestReservationsNeverOvershoot` (meter) and `TestHardLimitUnderParallelLoad` (through the real proxy) run many requests at once while a watcher checks `used + reserved ≤ limit` at every moment. Removing the meter's lock makes the first report an overshoot (122 of 100) and data races; removing the `defer Settle` makes the leak checks fail.
 
 ---
 
@@ -388,11 +421,14 @@ All three keep data only in memory or `emptyDir`: fine for a demo, lost on resta
 | Provider returns 429 / 500 | the same status and body | `WARN failed upstream` |
 | Agent disconnects mid-request | — | nothing (not an error) |
 | Streaming answer | the stream, live and unchanged | `INFO llm request stream=true …` |
-| Stream breaks before the usage chunk | whatever arrived | `WARN stream ended without usage` |
+| Stream breaks before the usage chunk | whatever arrived | `WARN stream ended without usage`; everything reserved is charged |
+| Agent hangs up mid-call | — | nothing logged; everything reserved is charged |
+| Answer would not fit the budget | a shorter answer, `finish_reason: "length"` | `INFO answer limited to fit the budget` |
+| Prompt alone does not fit, or nothing is left | `429` `budget_exceeded` naming the agent or team budget | `WARN request blocked` |
+| `n` / `best_of` above 128, or a cap that is not a whole number | `400` | — |
 | Request body > 32 MiB | `413` | — |
 | `stream_options` is not an object | `400` | — |
 | Missing or unknown virtual key | `401` `invalid_api_key` | `WARN request rejected` (key not logged) |
-| Agent or team over budget | `429` `budget_exceeded` | `WARN request blocked` |
 | Agents file is broken | proxy does not start | every problem listed at once |
 | Invalid TokenBudget YAML | — | nothing: `kubectl apply` refuses it, it never reaches the proxy |
 | Two TokenBudgets claim the same agent or key | the loser's agents get `401` | `conflicts=1` in `applied TokenBudgets to the proxy`; `kubectl get tb` shows `READY False` |
@@ -424,19 +460,25 @@ flowchart LR
 | `TestProxyUpstreamError` | a 429 from the provider passes through |
 | `TestProxyStreamingIsPassedThrough` | stream without usage passes through, warning logged |
 | `TestProxyStreamingIsLiveAndCounted` | provider got `include_usage`; first chunk reaches the agent **before** the provider sends the rest; tokens charged |
-| `TestProxyStreamingCannotBypassBudget` | 200, 200, then 429 with streams only |
+| `TestProxyStreamingCannotBypassBudget` | 200, then 429 with streams only |
 | `TestProxyRejectsBadRequests` | 400 and 413; provider never called |
-| `TestPrepareRequest` (table) | include_usage added, other options kept, duplicate keys, non-JSON untouched |
+| `TestPrepareRequest` (table), `TestInputEstimate` | include_usage added, other options kept, duplicate keys, non-JSON untouched; prompt estimate from text only |
 | `TestUsageStreamReader` (table) | one-byte reads, CRLF, no usage, 1 MiB+ line, no trailing newline; `onDone` exactly once |
 | `TestProxyUpstreamDown` | 502 returned, no secrets logged |
 | `TestParseUsage` (table) | normal, zero tokens, missing usage, broken JSON, empty body |
 | `TestVirtualKeyRequired` (table) | no key, wrong key, provider key, the hash itself, `Basic` auth → all 401, provider never called, nothing leaked to logs |
 | `TestVirtualKeySwappedForUpstreamKey` (table) | provider sees `UPSTREAM_API_KEY` (or nothing), never the virtual key |
-| `TestAgentBudgetBlocks` | agent's own budget: 200, 200, then 429; agent and team both charged |
+| `TestAgentBudgetBlocks` | agent's own budget: 200, then 429 (the next prompt does not fit); agent and team both charged |
 | `TestTeamBudgetSharedByAgents` | two agents use up their team; a third agent in another team still works |
 | `TestBudgetNotChargedOnUpstreamError` | a failed call costs nothing |
 | `TestConcurrentRequestsCountedExactly` | 20 workers × 10 requests through the real proxy, exact agent and team totals |
 | `TestAllow`, `TestSnapshot` (tables) | meter rules: own limit, team limit, unknown agent |
+| `TestReserve` (table), `TestReserveErrorNamesTheBudget` | answer shortened to the agent's or the team's budget, other running requests count, prompt too big, unknown agent; the error names the budget that ran out |
+| `TestSettle` (table), `TestSettleAfterConfigChange` | real tokens charged, failed call free, second Settle ignored; settled against the team it was reserved from |
+| `TestReservationsNeverOvershoot` | 100 goroutines; a watcher checks `used + reserved ≤ limit` at every moment; nothing stays reserved |
+| `TestAnswerCapWritten` (table) | which cap field the provider gets: default, shortened, both fields, 0 / negative / null, huge number, `n`, completions, embeddings; `400` for bad values |
+| `TestHardLimitUnderParallelLoad` | 40 workers through the real proxy, provider uses every token allowed: team ≤ 100, agent ≤ 50 |
+| `TestSettleOnEveryPath` (table) | usage → real tokens; provider error or unreachable → 0; broken stream or agent hang-up → everything reserved; no leak |
 | `TestConcurrentRecord` | 100 goroutines × 1000 updates, no lost updates |
 | `TestParse` (table), `TestLookup` | agents file validation (typos, missing owner, shared keys…) and key → agent |
 | `TestExampleFileIsValid` | `examples/agents.json` loads and the demo keys in the docs really work |

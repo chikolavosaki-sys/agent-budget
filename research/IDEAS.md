@@ -55,7 +55,7 @@ Verify each one's current status before relying on it. Remove an entry once it h
 - Impact / Effort / Learning (1–5 each): 4 / 3 / 5
 - Already solved elsewhere?: **yes, for per-key budgets** — LiteLLM proxy has done an "optimistic per-request budget reservation" by default since v1.84.0 (`general_settings.disable_budget_reservation`, default false; its own warning says leaked reservations can cause "phantom BudgetExceededError" responses). Its per-session budgets still have the race (issue https://github.com/BerriAI/litellm/issues/34732 open; fix PR #34742 closed unmerged). ai-runtime-platform v2.5.0 reserves per tenant/key on Kubernetes with Redis + TTL (https://dev.to/justrunme/reserve-before-you-run-a-budget-guard-for-llm-inference-on-kubernetes-52fm). So reservation itself is **not** our differentiator; we need it for correctness. What could be ours: reserving against agent and team at once, with reservations visible in TokenBudget status.
 - Concept learned: check-then-act race, reservations, two-phase accounting, leak handling
-- Status: new — verified prior art 2026-12-09; candidate right after M3
+- Status: done (2026-12-19, D-010) — `Reserve`/`Settle` in `internal/meter`, cap rewriting in `internal/proxy/request.go`. Missing `max_tokens` → `DEFAULT_MAX_TOKENS`, shortened to what is left (the proxy writes the cap). `reserved` is shown in `/budgets`; TokenBudget status still shows `used` only (reservations last seconds; status is written every 15 s). Shared storage for reservations: M5.
 
 ## IDEA-3: Reload the agents file without a restart
 - Inspired by: D-007 trade-off; Kubernetes controllers react to changes instead of restarting.
@@ -76,3 +76,13 @@ Verify each one's current status before relying on it. Remove an entry once it h
 - Already solved elsewhere?: partly — service meshes use pod identity; not tied to token budgets.
 - Concept learned: workload identity, JWT, caching on the hot path
 - Status: new — candidate for M7 (kagent)
+
+## IDEA-5: Count and cap the Responses API
+- Inspired by: OpenAI's `/v1/responses` API (`max_output_tokens`; usage as `input_tokens` / `output_tokens`) — check https://github.com/openai/openai-openapi before building.
+- The idea in one line: treat `/v1/responses` like chat: estimate `input`, reserve and rewrite `max_output_tokens`, read its usage names.
+- How it works there (plain words + analogy): the same meal on a new menu card — the dishes have other names, the bill too.
+- How it would work here: one more entry in `limitFields` and `inputEstimate`, and a second usage shape in `ParseUsage` (stream events too). Until then a strict option: refuse (fail closed) paths whose usage the proxy cannot read, unless a budget allows it.
+- Impact / Effort / Learning (1–5 each): 4 / 2 / 2
+- Already solved elsewhere?: yes — LLM gateways support it; we need it for our own counters.
+- Concept learned: adapters, fail closed for unknown input
+- Status: new — found while building IDEA-2 (today such calls are forwarded but not counted)

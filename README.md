@@ -35,6 +35,7 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 - ✅ **Virtual keys per agent**: the agent sends `Authorization: Bearer ab-…`; unknown key → `401`. The agents file stores only a **hash** of each key
 - ✅ **The real provider key stays in the proxy**: it swaps the virtual key for `UPSTREAM_API_KEY` before forwarding
 - ✅ **Budgets per agent and per team**: an agent is blocked (`429`) when its own budget *or* its team's shared budget is used up
+- ✅ **Hard limit**: tokens are *reserved* before each call and settled after, so parallel requests cannot overshoot. An answer that would not fit is **shortened** to what is left (`max_completion_tokens` is lowered) instead of refused
 - ✅ **Every agent has an owner** — the proxy refuses to start otherwise
 - ✅ **Live usage** per team and per agent at `GET /budgets`
 - ✅ **Budgets as Kubernetes objects**: one `TokenBudget` per team; change the YAML and the live limit changes, with no restart and usage kept
@@ -48,8 +49,9 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 ```text
 level=WARN msg="request rejected: missing or unknown virtual key" path=/v1/chat/completions
 level=INFO msg="llm request" status=200 agent=invoice-bot team=payments model=demo input_tokens=11 output_tokens=11
-level=WARN msg="request blocked" agent=invoice-bot team=payments status=429 reason="agent \"invoice-bot\" used 66 of 50 tokens: over token budget"
-level=WARN msg="request blocked" agent=refund-bot team=payments status=429 reason="team \"payments\" used 110 of 100 tokens: over token budget"
+level=INFO msg="answer limited to fit the budget" agent=invoice-bot team=payments asked=4096 granted=15
+level=WARN msg="request blocked" agent=invoice-bot team=payments status=429 reason="agent \"invoice-bot\" has only 6 tokens left, the prompt needs about 13: over token budget"
+level=WARN msg="request blocked" agent=refund-bot team=payments status=429 reason="agent \"refund-bot\": team \"payments\" has only 12 tokens left, the prompt needs about 13: over token budget"
 ```
 
 ## 🚀 Quick start
@@ -82,7 +84,7 @@ The demo has two teams and three agents:
 
 > The demo keys are deliberately simple so the commands below work. Make real keys with `make keygen`.
 
-Act like **invoice-bot** and send a request **to the proxy** — run it 4 times:
+Act like **invoice-bot** and send a request **to the proxy** — run it 3 times:
 
 ```bash
 curl -s localhost:8080/v1/chat/completions \
@@ -90,13 +92,15 @@ curl -s localhost:8080/v1/chat/completions \
   -d '{"model":"demo","messages":[{"role":"user","content":"Explain Kubernetes in one line please, simply."}]}'
 ```
 
-The first three get an answer. The fourth is blocked by the agent's own budget: 🎉
+The first two get an answer (22 tokens each). The third is blocked by the agent's own budget — 6 tokens are left, and the prompt alone needs about 13: 🎉
 
 ```json
-{"error":{"code":"budget_exceeded","message":"agent \"invoice-bot\" used 66 of 50 tokens: over token budget","type":"budget_exceeded"}}
+{"error":{"code":"budget_exceeded","message":"agent \"invoice-bot\" has only 6 tokens left, the prompt needs about 13: over token budget","type":"budget_exceeded"}}
 ```
 
-Now try `ab-demo-refund-bot`: it has no budget of its own, but after two calls the **team** `payments` is used up, so it is blocked too. `search-bot` keeps working — it is in another team. A wrong key gets `401`.
+The budget is a **hard limit**: invoice-bot ends at 44 of 50, never above. Before each call the proxy reserves the prompt plus the longest answer that still fits, and tells the model that length (watch the log: `answer limited to fit the budget asked=4096 granted=37`).
+
+Now try `ab-demo-refund-bot`: it has no budget of its own, but after two calls the **team** `payments` is nearly used up (88 of 100), so it is blocked too. `search-bot` keeps working — it is in another team. A wrong key gets `401`.
 
 See everyone's spend:
 
@@ -150,15 +154,15 @@ sequenceDiagram
     alt unknown key
         Proxy-->>Agent: 401 invalid_api_key
     else known agent
-        Proxy->>Meter: Allow("invoice-bot")?
-        alt agent or team over budget
+        Proxy->>Meter: Reserve("invoice-bot", prompt estimate, max answer)
+        alt nothing left, or the prompt does not fit
             Meter-->>Proxy: ErrOverBudget
             Proxy-->>Agent: 429 (LLM never called)
-        else allowed
-            Meter-->>Proxy: ok
-            Proxy->>LLM: same request, Authorization: Bearer UPSTREAM_API_KEY
+        else reserved
+            Meter-->>Proxy: reservation (answer shortened to what is left)
+            Proxy->>LLM: request with max_completion_tokens set,<br/>Authorization: Bearer UPSTREAM_API_KEY
             LLM-->>Proxy: 200 OK {choices, usage}
-            Proxy->>Meter: Record("invoice-bot", input + output)
+            Proxy->>Meter: Settle(reservation, input + output)
             Proxy-->>Agent: identical response
         end
     end
@@ -176,13 +180,14 @@ The full walkthrough — network → process → memory — is in [docs/ARCHITEC
 | `AGENTS_FILE` | *(empty)* | JSON file with teams, agents, owners, budgets and key hashes ([example](examples/agents.json)). Empty (and no `BUDGET_SOURCE`) = watch-only: no keys checked, nothing blocked |
 | `UPSTREAM_API_KEY` | *(empty)* | The real provider key, sent instead of the agent's virtual key. Empty = no `Authorization` sent (fine for Ollama) |
 | `LOG_FORMAT` | `text` | `text` for humans, `json` for log tools |
+| `DEFAULT_MAX_TOKENS` | `4096` | Answer length reserved for a request that sets no `max_completion_tokens` / `max_tokens`. Like any cap, it is shortened to what is left in the budget |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | Where to send traces over OTLP/HTTP, for example `http://jaeger:4318`. Empty = no traces. Other standard `OTEL_*` variables work too |
 
 | Endpoint | What it does |
 |---|---|
 | `GET /healthz` | `ok` — is the proxy alive? |
 | `GET /readyz` | `503` until a budget config is loaded, then `ok` |
-| `GET /budgets` | Live usage per team and per agent as JSON |
+| `GET /budgets` | Live usage per team and per agent as JSON: `used`, `reserved` (held by calls still running), `limit`, `remaining` |
 | `GET /metrics` | Token and blocked-request counters in Prometheus format |
 | anything else | Forwarded to the LLM provider (after the key and budget checks) |
 
@@ -204,16 +209,17 @@ agent-budget/
 │   └── agents.json   # demo teams, agents and key hashes
 ├── internal/
 │   ├── proxy/
-│   │   ├── proxy.go        # key check, budget gate, forward, read usage
+│   │   ├── proxy.go        # key check, reserve, forward, read usage, settle
+│   │   ├── request.go      # read the request: prompt estimate, answer cap, include_usage
 │   │   ├── usage.go        # parse "usage" from the response JSON
-│   │   ├── stream.go       # include_usage for streams + reader that counts SSE
+│   │   ├── stream.go       # reader that counts SSE streams
 │   │   └── *_test.go       # tests with a fake provider (incl. concurrency)
 │   ├── agents/
 │   │   ├── agents.go       # load + validate agents file, virtual key → agent
 │   │   └── agents_test.go
 │   ├── meter/
-│   │   ├── meter.go        # per-agent + per-team counters behind a mutex
-│   │   └── meter_test.go   # table tests + race-detector concurrency test
+│   │   ├── meter.go        # per-agent + per-team counters and reservations behind a mutex
+│   │   └── *_test.go       # table tests + race-detector concurrency tests
 │   ├── state/              # live config: swap agents and limits while running
 │   ├── telemetry/          # OpenTelemetry metrics (/metrics) and traces (OTLP)
 │   └── controller/         # TokenBudgets → live config, usage → status
@@ -248,7 +254,7 @@ Tests use `httptest` to start a **fake provider** inside the test, so they need 
 | ✅ | **M2 — Know the agent** | Virtual key per agent; owner + per-agent and per-team budgets |
 | ✅ | **M3 — Budgets in Kubernetes** | A `TokenBudget` custom resource; change YAML → change the live limit |
 | ✅ | **M4 — See it** | OpenTelemetry traces + Prometheus metrics + a Grafana dashboard |
-| ⬜ | **IDEA-2 — Hard limit** | Reserve tokens before a call, so parallel requests cannot overshoot |
+| ✅ | **IDEA-2 — Hard limit** | Reserve tokens before a call, so parallel requests cannot overshoot |
 | ⬜ | **M5 — Survive restarts** | Durable counters (Redis/Postgres), multiple proxy replicas |
 | ⬜ | **M6 — Deploy** | Running on the internet: cloud cluster, domain, HTTPS, login, a real model |
 | ⬜ | **M7 — kagent** | Real Kubernetes AI agents running through the proxy |
@@ -257,8 +263,10 @@ Details: [ROADMAP.md](ROADMAP.md).
 
 ## ⚠️ Known limits
 
-- A stream that **breaks before its last chunk** is not counted (the usage arrives only at the end).
-- **Soft limit:** the check happens *before* a request and tokens are added *after*, so a budget can go a little over (in the demo: 66 of 50). See [Architecture → soft limit](docs/ARCHITECTURE.md#why-the-limit-is-soft).
+- The **prompt size is estimated** (text bytes ÷ 4) before the call. If the real prompt is bigger than the estimate, the budget can go over by that difference. See [Architecture → reserve, then settle](docs/ARCHITECTURE.md#reserve-then-settle-the-hard-limit).
+- A request **without its own `max_tokens`** reserves up to `DEFAULT_MAX_TOKENS`. Near the end of a budget it can hold everything that is left until it finishes, so parallel calls of the same team get `429` meanwhile.
+- A stream that **breaks before its last chunk**, or a call the agent hangs up on, is charged **everything reserved** — the real count never arrives (fail closed).
+- OpenAI's newer `/v1/responses` API is forwarded but **not counted or capped** yet (its usage fields have other names) — see IDEA-5 in [research/IDEAS.md](research/IDEAS.md).
 - Counters live **in memory**: restarting the proxy resets them (durable counters are M5).
 - Changing the agents file needs a **proxy restart**; `TokenBudget` edits on Kubernetes are live.
 - Run only **one proxy replica**: each replica would count separately (planned for M5).

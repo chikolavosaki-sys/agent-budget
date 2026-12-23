@@ -86,6 +86,11 @@ for _, id in ipairs(ids) do
 end
 return #ids`
 
+// valkeyTimeout bounds every call to Valkey. valkey-go retries read-only
+// commands until the context ends, so without it a read could wait forever
+// while Valkey is down; a budget check must fail fast instead (503).
+const valkeyTimeout = 2 * time.Second
+
 // sweepBatch is how many holds one sweep script ends at most, so one call
 // never blocks Valkey for long (a script runs without interruption).
 const sweepBatch = 100
@@ -97,7 +102,8 @@ const sweepBatch = 100
 // server, not a cluster. Safe for concurrent use.
 type ValkeyStore struct {
 	client  valkey.Client
-	prefix  string // keys: prefix+"agent:"+name, prefix+"team:"+name, prefix+"holds", prefix+"hold:"+id
+	timeout time.Duration // for each call; see valkeyTimeout
+	prefix  string        // keys: prefix+"agent:"+name, prefix+"team:"+name, prefix+"holds", prefix+"hold:"+id
 	reserve *valkey.Lua
 	settle  *valkey.Lua
 	charge  *valkey.Lua
@@ -109,6 +115,7 @@ type ValkeyStore struct {
 func NewValkeyStore(client valkey.Client, prefix string) *ValkeyStore {
 	return &ValkeyStore{
 		client:  client,
+		timeout: valkeyTimeout,
 		prefix:  prefix,
 		reserve: valkey.NewLuaScript(reserveLua),
 		settle:  valkey.NewLuaScript(settleLua),
@@ -122,12 +129,19 @@ func (s *ValkeyStore) teamKey(name string) string  { return s.prefix + "team:" +
 func (s *ValkeyStore) holdsKey() string            { return s.prefix + "holds" }
 func (s *ValkeyStore) holdKey(id string) string    { return s.prefix + "hold:" + id }
 
+// bounded gives one call to Valkey its deadline.
+func (s *ValkeyStore) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, s.timeout)
+}
+
 // Reserve runs reserveLua.
 func (s *ValkeyStore) Reserve(ctx context.Context, req Request) (Result, error) {
 	if req.TeamLimit > maxExact || (req.AgentLimit != nil && *req.AgentLimit > maxExact) ||
 		req.Input > maxExact || req.MaxOutput > maxExact {
 		return Result{}, fmt.Errorf("numbers above %d are not supported by the Valkey store", int64(maxExact))
 	}
+	ctx, cancel := s.bounded(ctx)
+	defer cancel()
 	agentLimit := ""
 	if req.AgentLimit != nil {
 		agentLimit = itoa(*req.AgentLimit)
@@ -144,6 +158,8 @@ func (s *ValkeyStore) Reserve(ctx context.Context, req Request) (Result, error) 
 
 // Settle runs settleLua.
 func (s *ValkeyStore) Settle(ctx context.Context, id, agent, team string, actual int64) (bool, error) {
+	ctx, cancel := s.bounded(ctx)
+	defer cancel()
 	released, err := s.settle.Exec(ctx, s.client,
 		[]string{s.agentKey(agent), s.teamKey(team), s.holdsKey(), s.holdKey(id)},
 		[]string{id, itoa(max(actual, 0))}).ToInt64()
@@ -158,6 +174,8 @@ func (s *ValkeyStore) Charge(ctx context.Context, agent, team string, tokens int
 	if tokens <= 0 {
 		return nil
 	}
+	ctx, cancel := s.bounded(ctx)
+	defer cancel()
 	err := s.charge.Exec(ctx, s.client, []string{s.agentKey(agent), s.teamKey(team)}, []string{itoa(tokens)}).Error()
 	if err != nil {
 		return fmt.Errorf("valkey charge: %w", err)
@@ -166,12 +184,14 @@ func (s *ValkeyStore) Charge(ctx context.Context, agent, team string, tokens int
 }
 
 // Sweep runs sweepLua until no expired hold is left (each run ends at most
-// sweepBatch holds).
+// sweepBatch holds, and has its own deadline).
 func (s *ValkeyStore) Sweep(ctx context.Context, now time.Time) (int, error) {
 	total := 0
 	for {
-		n, err := s.sweep.Exec(ctx, s.client, []string{s.holdsKey()},
+		batchCtx, cancel := s.bounded(ctx)
+		n, err := s.sweep.Exec(batchCtx, s.client, []string{s.holdsKey()},
 			[]string{itoa(now.UnixMilli()), strconv.Itoa(sweepBatch), s.holdKey("")}).ToInt64()
+		cancel()
 		if err != nil {
 			return total, fmt.Errorf("valkey sweep: %w", err)
 		}
@@ -188,6 +208,8 @@ func (s *ValkeyStore) Counts(ctx context.Context, agents, teams []string) (Count
 	if len(agents)+len(teams) == 0 {
 		return c, nil
 	}
+	ctx, cancel := s.bounded(ctx)
+	defer cancel()
 	cmds := make(valkey.Commands, 0, len(agents)+len(teams))
 	for _, a := range agents {
 		cmds = append(cmds, s.client.B().Hmget().Key(s.agentKey(a)).Field("used", "reserved").Build())

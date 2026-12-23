@@ -1,8 +1,14 @@
-# Prometheus config: read the proxy's /metrics page every 5 seconds.
+# Prometheus config: read every proxy pod's /metrics page every 5 seconds.
 global:
   scrape_interval: 5s
 scrape_configs:
   - job_name: agent-budget-proxy
-    static_configs:
-      # One proxy replica (see D-008), so its Service name is enough.
-      - targets: ["agent-budget-proxy:8080"]
+    # Each proxy replica has its own counters, so scrape every pod, not the
+    # Service (which would pick a random pod each time). The headless Service
+    # agent-budget-proxy-pods returns one DNS A record per ready pod.
+    # https://prometheus.io/docs/prometheus/latest/configuration/configuration/#dns_sd_config
+    dns_sd_configs:
+      - names: ["agent-budget-proxy-pods.agent-budget.svc.cluster.local"]
+        type: A
+        port: 8080
+        refresh_interval: 10s

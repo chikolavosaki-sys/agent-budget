@@ -12,6 +12,7 @@ resources:
   - jaeger.yaml
   - prometheus.yaml
   - grafana.yaml
+  - proxy-pods-service.yaml
 patches:
   - path: proxy-otel.yaml
 # Each ConfigMap name gets a hash of its content, so changing a file below

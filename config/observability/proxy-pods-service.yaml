@@ -1,0 +1,16 @@
+# Headless Service for Prometheus only: its DNS name returns one address per
+# ready proxy pod, so each replica's /metrics is read separately.
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-budget-proxy-pods
+  labels:
+    app.kubernetes.io/name: agent-budget-proxy
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: agent-budget-proxy
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

@@ -31,7 +31,13 @@ jobs:
       - name: Test (race detector)
         run: make test
       - name: Test the meter against Valkey
-        run: go test -race -count=1 ./internal/meter/
+        # The Valkey tests skip silently without VALKEY_ADDR, so prove they ran:
+        # none of them may skip, and TestValkeyStoreIsUsed must pass.
+        run: |
+          set -o pipefail
+          go test -race -count=1 -v ./internal/meter/ | tee valkey-test.log
+          ! grep -- '--- SKIP: TestValkey' valkey-test.log
+          grep -q -- '--- PASS: TestValkeyStoreIsUsed' valkey-test.log
         env:
           VALKEY_ADDR: localhost:6379
       - name: Lint

@@ -229,6 +229,47 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 
 **Port-forward** — `kubectl port-forward` opens a tunnel from a port on your laptop to a Service inside the cluster. `make kind-ports` opens four at once.
 
+## Shared state across replicas (M5)
+
+**Replica / scale out** — Running the same program as several copies (pods) so one can fail or be replaced while the others keep working.
+*Analogy:* two cashiers instead of one — but they must share one register book, or a customer could spend their limit at each counter.
+
+**Stateless vs. stateful** — A *stateless* program keeps nothing it needs later in its own memory, so any copy can answer any request (our proxy, with `BUDGET_STORE=valkey`). A *stateful* one owns data that must survive (Valkey).
+*Analogy:* the cashiers are stateless; the register book is stateful.
+
+**Valkey** — An in-memory key-value server, the Linux Foundation fork of Redis (BSD license). We keep each agent's and team's `used` and `reserved` in a Valkey *hash* (a small map under one key).
+
+**Lua script (atomic)** — A small program sent to Valkey, which runs it from start to end with no other command in between. Our check ("is enough left?") and act ("hold it") run in one script, so two proxies cannot both take the last tokens.
+*Analogy:* one clerk who checks the balance and writes the hold in the same breath, with the door locked.
+
+**Lease / TTL (time to live)** — Something held only until it expires, unless renewed. Our reservations expire after `RESERVATION_TTL`; the leader's right to write status is a Kubernetes *Lease* it keeps renewing.
+*Analogy:* a library book: if you do not return or renew it, it counts as gone and you pay for it.
+
+**Sweeper** — A background loop (every 30 s, in every replica) that ends expired reservations and charges them in full.
+
+**Exactly once** — Settle and the sweeper may both try to end the same reservation; Valkey's `ZREM` (remove from a sorted set) says "yes" to only one of them, and only that one charges.
+*Analogy:* a ticket punched at the first counter cannot be used at the second.
+
+**Leader election** — Copies pick one of them to do a job that must happen only once (here: writing TokenBudget status); if it dies, another takes over.
+*Analogy:* everyone in class takes notes, but only the monitor writes the attendance register.
+
+**AOF (append-only file)** — Valkey writes every change to the end of a file on disk and replays it after a restart. With `appendfsync everysec` the file reaches the disk once per second, so a crash can lose about 1 s.
+*Analogy:* a diary written in pen — after a power cut you read it back from the first page.
+
+**Eviction / `noeviction`** — When memory is full, a cache may delete keys (*evict*). For counters that would reset a budget, so we set `noeviction`: Valkey refuses new writes instead (→ `503`, fail closed).
+
+**StatefulSet / PersistentVolumeClaim (PVC)** — A StatefulSet gives a pod a fixed name and its own disk (a PVC) that comes back when the pod is recreated; a Deployment's pods are interchangeable and have no disk of their own.
+*Analogy:* a Deployment gives you any free hotel room; a StatefulSet gives you your own locker.
+
+**Headless Service** — A Service with `clusterIP: None`: its DNS name returns every pod's address instead of one shared address. Prometheus uses one to read each proxy pod.
+*Analogy:* the switchboard number gets you any agent; the staff list gives each agent's own extension.
+
+**Deadline / timeout** — The longest time a call may take before it gives up. Every Valkey call has 2 s, so a request fails fast (`503`) instead of hanging when Valkey is down.
+
+**Single point of failure (SPOF)** — A part whose failure stops the whole system. Our one Valkey pod is one: while it is down, every request gets `503`.
+
+**Chaos testing** — Breaking things on purpose (killing pods, stopping Valkey) to check that the system behaves as claimed. `hack/prove-m5.sh` does this on kind.
+
 ## Coming in later milestones
 
 **kagent** — An open-source project for running AI agents on Kubernetes; our planned first integration.

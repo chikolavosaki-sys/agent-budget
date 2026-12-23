@@ -2,14 +2,14 @@
 
 ## The big picture
 
-agent-budget will grow into four parts. Today the **proxy**, an in-memory **meter**, an **agent registry**, the **controller** and **telemetry** exist (M0 – M4).
+agent-budget will grow into four parts. Today the **proxy**, the **meter** (counters in memory or in Valkey), an **agent registry**, the **controller** and **telemetry** exist (M0 – M5).
 
 ```mermaid
 flowchart TB
     subgraph K8s["Kubernetes cluster"]
         Agents["🤖 AI agents<br/>(kagent)"]
         Proxy["🛡️ Proxy — enforce<br/>M0 ✅ forward + log<br/>M1 ✅ block with 429<br/>M2 ✅ virtual key → agent"]
-        Meter["🧮 Meter — account<br/>M2 ✅ per agent + per team<br/>M5 ⬜ durable"]
+        Meter["🧮 Meter — account<br/>M2 ✅ per agent + per team<br/>M5 ✅ shared in Valkey"]
         Ctrl["⚙️ Controller — configure<br/>M3 ✅ TokenBudget CRD"]
         Tel["📈 Telemetry — explain<br/>M4 ✅ OTel → Jaeger / Prometheus"]
     end
@@ -89,12 +89,12 @@ Before the request leaves, the proxy **reserves** its worst case — like a hote
 
 ```go
 perChoice, choices, err := q.askedOutput(info.operation, p.defaultMax) // max_tokens, n
-res, err := p.budget.Reserve(info.agent, q.inputEstimate(), perChoice*choices)
+res, err := p.budget.Reserve(r.Context(), info.agent, q.inputEstimate(), perChoice*choices)
 if err != nil {
-    p.reject(w, r, info, err) // 429 — the LLM is never called
+    p.reject(w, r, info, err) // 429 (or 503 if the store is down) — the LLM is never called
     return
 }
-defer func() { p.budget.Settle(res, info.outcome.charge(res)) }() // runs on every path
+defer func() { p.settle(r.Context(), info, res, info.outcome.charge(res)) }() // runs on every path
 q.setMaxOutput(info.operation, res.MaxOutput/choices)              // the answer must fit
 ```
 
@@ -212,9 +212,12 @@ Details that matter:
 
 The proxy writes the identical status, headers and body back on the agent's TCP connection. The agent cannot tell the proxy was there.
 
-### 8. Memory, not a database
+### 8. Memory or Valkey
 
-The meter keeps Go maps in RAM: limits, used tokens and reserved tokens per team and per agent. Nothing is written to disk, so **restarting the proxy resets every counter**. A database (Redis or Postgres) arrives in M5.
+The limits always live in the proxy's memory, so finding them costs nothing. The counters (`used`, `reserved`) live where `BUDGET_STORE` says:
+
+- `memory` (default): Go maps in RAM. Fast, but **restarting the proxy resets every counter**, and each replica counts on its own.
+- `valkey`: one Valkey server shared by every replica and kept on disk. Each request makes **exactly two calls** to it (reserve, settle), each an atomic Lua script — see [Two replicas, one Valkey](#two-replicas-one-valkey-m5).
 
 ---
 
@@ -245,7 +248,7 @@ func (m *Meter) Record(agent string, tokens int64) {
 }
 ```
 
-Both counters change under **one** lock, so nobody can ever see the agent's tokens added but the team's not yet.
+Both counters change under **one** lock, so nobody can ever see the agent's tokens added but the team's not yet. (This is the in-memory store, `internal/meter/memory.go`; the Valkey store gets the same guarantee from Lua scripts — [below](#two-replicas-one-valkey-m5).)
 
 Every method that touches the maps (`Reserve`, `Settle`, `Record`, `Snapshot`) takes the same lock.
 
@@ -285,9 +288,56 @@ hard limit 50 │ request 1: left 50 → reserve 13 + 37 → answer 22 → settl
 
 - The **prompt** is only estimated. If the real prompt is bigger than the estimate (other languages, unusual text), the real count is charged and the budget can go over by that difference. Images inside a request are counted as text (their base64 data), so they are over-estimated and blocked early: the safe direction.
 - A request **without its own cap** reserves up to `DEFAULT_MAX_TOKENS`, shortened to what is left. Near the end of a budget, one such request can hold everything that is left until it finishes, so parallel requests of the same team get `429` meanwhile. Agents that send `max_tokens` avoid this.
-- In-memory only, one replica: the same reservations must work in shared storage in M5.
+- With several replicas the same rule runs as one Valkey script per call ([M5](#two-replicas-one-valkey-m5)).
 
 **Proof:** `TestReservationsNeverOvershoot` (meter) and `TestHardLimitUnderParallelLoad` (through the real proxy) run many requests at once while a watcher checks `used + reserved ≤ limit` at every moment. Removing the meter's lock makes the first report an overshoot (122 of 100) and data races; removing the `defer Settle` makes the leak checks fail.
+
+## Two replicas, one Valkey (M5)
+
+With one proxy, the counters could live in its memory. With two, each would count on its own and a team could spend its budget twice. So with `BUDGET_STORE=valkey` the counters move to **[Valkey](https://valkey.io)** — an in-memory key-value server (the Linux Foundation fork of Redis) — and every replica asks it ([D-011](DECISIONS.md)).
+
+```mermaid
+flowchart LR
+    Agent["🤖 agent"] --> Svc["Service<br/>agent-budget-proxy"]
+    Svc --> A["proxy pod A"]
+    Svc --> B["proxy pod B"]
+    A -- "one Lua script per call" --> V[("Valkey pod<br/>own volume, AOF")]
+    B -- "one Lua script per call" --> V
+    API["Kubernetes API"] -. "TokenBudgets" .-> A
+    API -. "TokenBudgets" .-> B
+    A -- "status (leader only)" --> API
+```
+
+### The meter keeps limits, the store keeps counters
+
+`meter.Meter` still holds the **limits** (they come from the agents file or the TokenBudgets, and every replica has its own copy). The **counters** — `used` and `reserved` per agent and per team — sit behind an interface, `meter.Store`, with two implementations: `memory.go` (default) and `valkey.go`. The meter passes the limits in with every call, so a store shared by several proxies always checks the newest config. The same test suite runs against both (`make test` and `make test-valkey`).
+
+### One request, now with Valkey
+
+1. The agent's request reaches **either** pod (the Service picks one).
+2. `Reserve` sends **one Lua script** to Valkey: read the agent's and the team's `used` and `reserved`, compute what is left, and — if the request fits — add to `reserved` on both and record a *hold*. Valkey runs a script **without interruption**: no other command runs in between, so two pods can never both see "50 left" and both take it. That is the same "check and act in one step" rule as the mutex, now across processes (`TestReserveIsOneStep`: the non-atomic version granted 400 tokens of a 100-token budget).
+3. The LLM answers; `Settle` sends one more script: free the hold, charge the real tokens.
+4. If Valkey does not answer within **2 s**, the request gets `503 budget_unavailable` (fail closed). The deadline matters: valkey-go retries reads until the context ends, so without it `GET /budgets` waited forever while Valkey was down.
+
+### Reservations that expire
+
+A reservation that is never settled would hold tokens forever (a *leak*): the proxy pod crashed mid-call, the reply of the Reserve script got lost, or Valkey was unreachable at Settle time. So every reservation is a **hold** with an ID and an expiry (`RESERVATION_TTL`, default 15 min), kept in a Valkey *sorted set* ordered by expiry time.
+
+- Every replica runs a **sweeper** every 30 s: holds past their expiry are removed and their **whole size is charged** — the real usage will never arrive (fail closed).
+- Settle and the sweeper may race for the same hold. Both start with `ZREM` (remove from the sorted set), which returns 1 to exactly one of them; only that one charges. A late Settle gets `ErrReservationExpired` and changes nothing (`TestSweepRacesSettle`; without the check: 500 tokens charged for 200 calls).
+- Like a hotel that releases a card hold by itself after a while — and here the hold is charged, not released, because the tokens were probably spent.
+
+### Only the leader writes status
+
+Every replica runs the controller and applies the TokenBudgets to its own limits — otherwise one replica would enforce old limits. But only one should write `status`, or both would write the same objects every 15 s and fight with `409 Conflict`. So the replicas hold an election with a Kubernetes **Lease** (`agent-budget-proxy`): its holder writes status; the others check again every 15 s in case they became the leader. A leader that stops gives the Lease up at once (`LeaderElectionReleaseOnCancel`); one that dies loses it when it expires (about 15 s). A replica that loses the Lease while running exits, and Kubernetes restarts it.
+
+### On Kubernetes
+
+- **Valkey**: a StatefulSet with one pod and its own 1 Gi volume (`/data`). AOF (`appendonly yes`, `appendfsync everysec`) writes every change to disk once per second, so a crash loses at most about 1 s of counts. `maxmemory-policy noeviction`: when memory is full Valkey refuses writes (→ `503`) instead of deleting keys, because a deleted counter would reset a budget. The password comes from the Secret `agent-budget-valkey` (`make kind-deploy` creates a random one).
+- **Proxy**: 2 replicas, `RollingUpdate` with `maxUnavailable: 0` (start a new pod before stopping an old one).
+- `/readyz` does **not** check Valkey: it is shared, so one Valkey outage would take every replica out of the Service at once. Instead every request gets a clear `503`.
+
+**Proof:** `hack/prove-m5.sh` on kind — both replicas apply a new TokenBudget; 40 parallel calls split over both pods end at 88 of 100 with both pods, Valkey and the status agreeing; the counts survive deleting the leader pod, stopping Valkey (requests get `503` meanwhile) and `kill -9` of Valkey.
 
 ---
 
@@ -326,7 +376,7 @@ Step by step (`internal/controller`, `internal/state`):
    ```
 
    Limits go first so a **new** agent's key only starts working once the meter knows it. A **removed** agent may be refused a moment before its key disappears — the safe direction (fail closed). Requests never call Kubernetes: finding the agent and checking its budget both happen in the proxy's own memory.
-6. **Write the status back.** For every TokenBudget the controller computes the status it should have (used, remaining, per-agent usage, `Ready`) and writes it **only if it changed**. Then it asks to run again in 15 s, so `kubectl get tb` keeps showing fresh usage.
+6. **Write the status back** (only the replica holding the Lease — [M5](#only-the-leader-writes-status)). For every TokenBudget the controller computes the status it should have (used, remaining, per-agent usage, `Ready`) and writes it **only if it changed**. Then it asks to run again in 15 s, so `kubectl get tb` keeps showing fresh usage.
 
 **At start-up**, the state is empty: every key gets `401` and `/readyz` answers `503`, so Kubernetes sends no traffic yet. The controller sends itself one extra event at start, so even a cluster with no TokenBudgets yields an (empty) config and the proxy becomes ready.
 
@@ -403,12 +453,13 @@ Without the variable a *no-op* tracer is used: tracing costs nothing.
 ```mermaid
 flowchart LR
     Agent["🤖 agent"] --> Proxy["🛡️ proxy :8080"]
-    Prom["Prometheus :9090"] -- "GET /metrics every 5 s (pull)" --> Proxy
+    Prom["Prometheus :9090"] -- "GET /metrics of every proxy pod, every 5 s (pull)" --> Proxy
     Proxy -- "OTLP/HTTP spans (push)" --> Jaeger["Jaeger :4318 / UI :16686"]
     Grafana["Grafana :3000<br/>dashboard"] -- "PromQL" --> Prom
 ```
 
 Grafana reads its data source and dashboard from files at start (*provisioning*), so `make demo-observe` gives everyone the same dashboard. Traces are viewed in Jaeger's own UI, not in Grafana: Jaeger 2.21 removed the v1 HTTP API that Grafana's Jaeger plugin still calls ([jaeger#9260](https://github.com/jaegertracing/jaeger/pull/9260)).
+Each proxy replica has its own metric counters, so Prometheus must read every pod, not the Service (which picks one at random): it finds them through the headless Service `agent-budget-proxy-pods` (`dns_sd_configs`), and the dashboard sums them. The counters start at 0 when a pod starts; the budget numbers in Valkey do not.
 All three keep data only in memory or `emptyDir`: fine for a demo, lost on restart.
 
 ---
@@ -435,6 +486,12 @@ All three keep data only in memory or `emptyDir`: fine for a demo, lost on resta
 | Proxy started, budgets not loaded yet | `401`; `/readyz` is `503`, so Kubernetes sends no traffic | `WARN request rejected` |
 | Kubernetes API server unreachable after start | nothing changes; last budgets still enforced (by design, not yet tested on kind) | controller errors, retried |
 | Controller stops unexpectedly | proxy shuts down; Kubernetes restarts the pod | an error starting with `controller:` |
+| Valkey down or not answering (`BUDGET_STORE=valkey`) | `503` `budget_unavailable` within about 2 s; `GET /budgets` also `503` | `ERROR budget store unavailable: request refused` |
+| Valkey unreachable when the proxy starts | proxy does not start (Kubernetes retries) | `error: connect to Valkey at …` |
+| Settle cannot reach Valkey | nothing for the agent; the tokens stay held until the reservation expires, then are charged in full | `WARN could not settle reservation: it stays held until it expires, then is charged in full` |
+| A call runs longer than `RESERVATION_TTL` | the answer arrives as usual; the whole reservation was charged | `WARN call outlived its reservation: the whole reservation was charged` |
+| Reservations of a crashed proxy expire | nothing | `WARN expired reservations charged in full count=…` (from any replica) |
+| The leader replica loses its Lease | that replica restarts; the other keeps serving | `leader election lost` |
 | Jaeger (trace collector) down or slow | nothing: requests work and are counted as usual | `WARN telemetry export failed`; on shutdown `WARN could not send the last traces` after 5 s |
 | Prometheus down | nothing | nothing: `/metrics` is only read when Prometheus asks |
 
@@ -477,6 +534,12 @@ flowchart LR
 | `TestSettle` (table), `TestSettleAfterConfigChange` | real tokens charged, failed call free, second Settle ignored; settled against the team it was reserved from |
 | `TestReservationsNeverOvershoot` | 100 goroutines; a watcher checks `used + reserved ≤ limit` at every moment; nothing stays reserved |
 | `TestAnswerCapWritten` (table) | which cap field the provider gets: default, shortened, both fields, 0 / negative / null, huge number, `n`, completions, embeddings; `400` for bad values |
+| `TestReserveIsOneStep` | 200 goroutines reserve at once: exactly the budget is granted (catches a check and a write in separate steps) |
+| `TestSweepChargesExpiredHolds`, `TestSweepLeavesLiveHolds`, `TestSweepRacesSettle` | an expired hold is charged in full and a late Settle changes nothing; live holds are left alone; Settle racing the sweeper charges each hold exactly once |
+| `TestValkeyStoreIsUsed`, `TestValkeyStoreFailsFastWhenDown` | with `VALKEY_ADDR`, the counters really are in Valkey; when Valkey goes down (a cut TCP forwarder), every call fails within 3 s |
+| `TestStoreUnavailableFailsClosed`, `TestSettleSurvivesHangUp` | a broken store gives `503`, the provider is never called and the error detail stays in the log; Settle still runs after the agent hangs up |
+| `TestNonLeaderAppliesConfigButLeavesStatus` | envtest: a replica that is not the leader applies a new TokenBudget but writes no status; once leader, it does |
+| `TestParseStoreConfig`, `TestRunSweeper` | `BUDGET_STORE` / `VALKEY_ADDR` / `RESERVATION_TTL` checks; the sweeper charges an expired reservation and stops with its context |
 | `TestHardLimitUnderParallelLoad` | 40 workers through the real proxy, provider uses every token allowed: team ≤ 100, agent ≤ 50 |
 | `TestSettleOnEveryPath` (table) | usage → real tokens; provider error or unreachable → 0; broken stream or agent hang-up → everything reserved; no leak |
 | `TestConcurrentRecord` | 100 goroutines × 1000 updates, no lost updates |
@@ -499,3 +562,7 @@ flowchart LR
 All tests run with Go's **race detector** (`go test -race`).
 
 **Testing the tests.** For the two most important tests we checked that they fail when the code is broken on purpose (*mutation testing*): removing the meter's mutex makes `TestConcurrentRecord` report data races, and buffering the whole stream makes `TestProxyStreamingIsLiveAndCounted` fail with "the proxy is buffering the stream".
+
+For M5 every new test was checked the same way, each failing in every run with its bug put in: reserving in two locked steps (`TestReserveIsOneStep`, also in Valkey with a read in Go and a separate write), a Settle that ignores `ZREM` (`TestSweepRacesSettle`), no deadline on Valkey calls (`TestValkeyStoreFailsFastWhenDown`), Settle using the agent's cancelled context (`TestSettleSurvivesHangUp`), no `503` path (`TestStoreUnavailableFailsClosed`) and every replica writing status (`TestNonLeaderAppliesConfigButLeavesStatus`).
+
+`make test-valkey` runs the meter suite against a real Valkey in Docker; CI does the same with a Valkey service container and fails if any Valkey test is skipped.

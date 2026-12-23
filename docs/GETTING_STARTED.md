@@ -52,6 +52,19 @@ Use your own agents file with `make run-proxy AGENTS_FILE=my-agents.json`.
 
 Press **Ctrl+C** in Terminal 2 — the proxy finishes any running request, prints `shutting down`, and exits cleanly.
 
+### Keep the counters in Valkey (optional)
+
+By default the counters live in the proxy's memory and start at 0 again after a restart. To keep them — and to run two proxies that share one budget — put them in [Valkey](https://valkey.io):
+
+```bash
+make valkey-up        # a throwaway Valkey in Docker on 127.0.0.1:6379
+make build
+BUDGET_STORE=valkey VALKEY_ADDR=127.0.0.1:6379 UPSTREAM_URL=http://localhost:9090 \
+  AGENTS_FILE=examples/agents.json ./bin/proxy
+```
+
+The log says `budget store kind=valkey addr=127.0.0.1:6379 reservation_ttl=15m0s`. Stop the proxy and start it again: `curl localhost:8080/budgets` still shows the old numbers. Start a second proxy with `LISTEN_ADDR=:8081` and the same Valkey: both show the same numbers, and together they cannot spend more than the budget. Stop Valkey (`make valkey-down`, which also deletes its data) and requests get `503 budget_unavailable`.
+
 ---
 
 ## Option B — a real model with Ollama (free, local)
@@ -113,7 +126,7 @@ This one command:
 
 1. `kind-up` — creates a cluster called `agent-budget` (skipped if it exists)
 2. `kind-load` — builds the image `agent-budget:dev` and copies it into the cluster
-3. `kind-deploy` — installs the CRD, RBAC, the proxy and the fake LLM in namespace `agent-budget`, and waits until both pods are ready
+3. `kind-deploy` — creates a random Valkey password Secret (once), installs the CRD, RBAC, Valkey, **two** proxy replicas and the fake LLM in namespace `agent-budget`, and waits until they are ready. A proxy pod may restart once or twice at first: it exits until Valkey is up.
 4. applies `config/samples/tokenbudgets.yaml` — the same teams and demo keys as Option A
 
 ```text
@@ -148,6 +161,22 @@ The next request from `invoice-bot` or `refund-bot` gets `429`. Raise the limit 
 
 `USED` in `kubectl get tb` is refreshed every 15 seconds; `curl localhost:8080/budgets` is always live. In Kubernetes mode, names include the namespace: team `default/payments`, agent `default/invoice-bot`.
 
+### Two replicas, one budget
+
+The proxy runs as **two pods** that share their counters in Valkey, so a request may go to either one and the budget still holds. One prints the proof:
+
+```bash
+hack/prove-m5.sh
+```
+
+It checks that both pods apply a new TokenBudget, that 40 parallel calls split over both pods stay within the budget (and both pods, Valkey and `kubectl get tb` agree), and that the counts survive deleting the leader pod, stopping Valkey (requests get `503` meanwhile) and killing Valkey with `kill -9`. It restarts pods, so run it only on the demo cluster.
+
+Which pod writes the TokenBudget status (the *leader*):
+
+```bash
+$K -n agent-budget get lease agent-budget-proxy    # HOLDER = the leader pod
+```
+
 ### What Kubernetes checks for you
 
 The CRD has rules, so a bad TokenBudget is refused before the proxy ever sees it — for example a missing `owner`, a negative `limit` or a `keySHA256` that is not 64 hex characters. `kubectl apply` prints every problem.
@@ -161,9 +190,11 @@ $K describe tb <name>     # Conditions: Ready False, reason Conflict, and which 
 ### Clean up
 
 ```bash
-make kind-undeploy   # remove the proxy, fake LLM and CRD (keeps the cluster)
+make kind-undeploy   # remove the proxy, Valkey, fake LLM and CRD (keeps the cluster)
 make kind-down       # delete the whole cluster
 ```
+
+`kind-undeploy` keeps Valkey's volume (`data-agent-budget-valkey-0`) and the password Secret, so the counts come back with the next `make demo`. To start from 0: `$K -n agent-budget delete pvc data-agent-budget-valkey-0`.
 
 ---
 
@@ -198,7 +229,7 @@ The third is blocked (`429`). Now look:
 - **Jaeger** (http://localhost:16686): pick service **agent-budget-proxy** → *Find Traces*. Each call is one span named `chat` with `gen_ai.agent.name`, `agentbudget.team`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`. Calls refused with `401` or `429` have no span: the LLM was never called.
 - **Raw metrics**: `curl -s localhost:8080/metrics | grep gen_ai`.
 
-The bars count **since the proxy started**, exactly like the budgets: restarting the proxy resets both (until M5).
+The bars count **since each proxy pod started**: Prometheus reads both pods and the dashboard adds them up, and a restarted pod starts again at 0. The budgets themselves live in Valkey and do not reset — `kubectl get tb` and `/budgets` show the real totals.
 
 **Without Kubernetes:** `GET /metrics` always works. For traces, start the proxy with `OTEL_EXPORTER_OTLP_ENDPOINT` set to any OTLP/HTTP collector (for example a Jaeger you run yourself, port `4318`). If the collector is down, requests still work; the proxy logs a `WARN` and drops the traces.
 
@@ -240,7 +271,7 @@ All agents and teams live in one JSON file ([`examples/agents.json`](../examples
 | `agents[].budget` | no | The agent's own limit. Leave it out to use only the team budget |
 | `agents[].key_sha256` | yes | SHA-256 of the agent's virtual key (from `make keygen`) |
 
-Budgets count **input + output tokens** for the lifetime of the proxy process. Changing the file needs a restart — on Kubernetes (Option D) edits are live.
+Budgets count **input + output tokens** — for the lifetime of the proxy process, or across restarts with `BUDGET_STORE=valkey`. Changing the file needs a restart — on Kubernetes (Option D) edits are live.
 
 If anything is wrong (typo in a field name, unknown team, missing owner, two agents with the same key), the proxy refuses to start and lists **every** problem at once:
 
@@ -367,6 +398,12 @@ LOG_FORMAT=json UPSTREAM_URL=http://localhost:9090 ./bin/proxy
 | `stream ended without usage: charging the reservation` | WARN | A stream finished (or broke) without a usage chunk; everything reserved is charged |
 | `response too large to read usage: charging the reservation` | WARN | Body over 10 MiB — passed through; everything reserved is charged |
 | `upstream unreachable` | ERROR | Provider is down; agent receives `502 Bad Gateway` |
+| `budget store` | INFO | Startup: where the counters live (`kind=memory` or `valkey`), the Valkey address and `reservation_ttl` |
+| `budget store unavailable: request refused` | ERROR | Valkey did not answer; the agent got `503 budget_unavailable` |
+| `could not settle reservation: it stays held until it expires, then is charged in full` | WARN | Valkey was unreachable after the call |
+| `call outlived its reservation: the whole reservation was charged` | WARN | The call ran longer than `RESERVATION_TTL` |
+| `expired reservations charged in full` | WARN | The sweeper charged reservations that were never settled (a proxy died); `count` says how many |
+| `could not sweep expired reservations` | WARN | The sweeper could not reach Valkey; it tries again in 30 s |
 
 ## Troubleshooting
 
@@ -381,6 +418,9 @@ LOG_FORMAT=json UPSTREAM_URL=http://localhost:9090 ./bin/proxy
 | `400 invalid_request` about `stream_options` | `stream_options` must be a JSON object, e.g. `{"include_usage":true}`. |
 | Provider rejects `stream_options` | Some older OpenAI-compatible servers do not know this field. Use a newer version, or don't stream. |
 | `GET /budgets` returns 404 `watch-only mode` | `AGENTS_FILE` is empty — there are no budgets to show. |
+| `503 budget_unavailable` | Valkey is down or not answering within 2 s. Check `VALKEY_ADDR`, or on kind `$K -n agent-budget get pods`. |
+| `error: connect to Valkey at …` at start | Valkey is not reachable. Locally: `make valkey-up`. On Kubernetes the pod restarts until Valkey is ready. |
+| `BUDGET_STORE=valkey needs VALKEY_ADDR` | Set `VALKEY_ADDR=host:port`. |
 | `docker: command not found` (WSL) | Docker Desktop is not running, or its WSL integration is off. Start Docker Desktop and open a new terminal. |
 | `make demo-observe` times out waiting for `grafana` | The cluster is still downloading the Grafana image the first time. Check with `./bin/kubectl --context kind-agent-budget -n agent-budget get pods`, then run `make kind-deploy DEPLOY_DIR=config/observability` again. |
 | No `agent-budget-proxy` service in Jaeger | Traces are off: the proxy log says `msg=tracing enabled=false` when `OTEL_EXPORTER_OTLP_ENDPOINT` is empty. Spans are sent in batches, so wait about 5 s after a request. |

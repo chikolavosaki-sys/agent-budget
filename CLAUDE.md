@@ -15,7 +15,7 @@ Personal working style and language rules live in `CLAUDE.local.md` (not committ
 
 ## Architecture (high level)
 
-1. **Proxy (enforce)** — sits between agents and LLM providers. Before each request: identify agent + team, check budget, allow or return HTTP 429. Hot path: no network call per request in the common case.
+1. **Proxy (enforce)** — sits between agents and LLM providers. Before each request: identify agent + team, check budget, allow or return HTTP 429. Hot path: exactly one atomic call to the budget store per request (Valkey; none with the in-memory store) and no other network call; it must fail closed and fast (D-011).
 2. **Meter (account)** — after each response, read real token usage, update counters. Every token counts; never use sampled telemetry for budgets.
 3. **Controller (configure)** — `TokenBudget` CRD reconciled by a controller-runtime controller; pushes limits to the proxy.
 4. **Telemetry (explain)** — OpenTelemetry traces and metrics using the GenAI semantic conventions (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`); traces to Jaeger, metrics to Prometheus. Telemetry explains spend; it never enforces it.
@@ -45,6 +45,7 @@ Keep these Makefile targets working:
 
 - `make build` — build all binaries
 - `make test` — unit tests with the race detector (`go test -race ./...`)
+- `make test-valkey` — the meter tests again, against a real Valkey in Docker
 - `make lint` — `golangci-lint run` (needs golangci-lint ≥ 2.15 with Go 1.27; override with `GOLANGCI_LINT=path`)
 - `make generate manifests` — regenerate CRD code and YAML after changing `api/`
 - `make kind-up` / `make kind-down` — local cluster

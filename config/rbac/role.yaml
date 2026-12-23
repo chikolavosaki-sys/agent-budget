@@ -5,6 +5,13 @@ metadata:
   name: agent-budget-proxy
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
   - budget.agentbudget.dev
   resources:
   - tokenbudgets
@@ -19,4 +26,12 @@ rules:
   verbs:
   - get
   - patch
+  - update
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+  - get
   - update

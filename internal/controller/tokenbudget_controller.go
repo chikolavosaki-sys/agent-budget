@@ -18,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -50,6 +51,12 @@ type TokenBudgetReconciler struct {
 	Target         Target
 	StatusInterval time.Duration // 0 = DefaultStatusInterval
 
+	// IsLeader says whether this replica writes status. Every replica
+	// applies the config (each keeps its own copy of the limits), but only
+	// one writes usage into status, so replicas never fight over the same
+	// object. nil = always (one replica, tests).
+	IsLeader func() bool
+
 	// Only touched inside Reconcile, which controller-runtime never runs
 	// concurrently for one controller (MaxConcurrentReconciles defaults to 1).
 	applied     bool
@@ -58,6 +65,9 @@ type TokenBudgetReconciler struct {
 
 // +kubebuilder:rbac:groups=budget.agentbudget.dev,resources=tokenbudgets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=budget.agentbudget.dev,resources=tokenbudgets/status,verbs=get;update;patch
+// Leader election (only the leader writes status):
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;create;update
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile reads every TokenBudget, applies the resulting config to the
 // proxy, and updates each TokenBudget's status. It is idempotent: running it
@@ -83,7 +93,16 @@ func (r *TokenBudgetReconciler) Reconcile(ctx context.Context, _ reconcile.Reque
 			"teams", len(plan.File.Teams), "agents", len(plan.File.Agents), "conflicts", len(plan.Conflicts))
 	}
 
-	// 2. Actual state → status, so `kubectl get tokenbudgets` shows it.
+	interval := r.StatusInterval
+	if interval <= 0 {
+		interval = DefaultStatusInterval
+	}
+
+	// 2. Actual state → status, so `kubectl get tokenbudgets` shows it. Only
+	// the leader writes; the others check again later, in case they become it.
+	if r.IsLeader != nil && !r.IsLeader() {
+		return reconcile.Result{RequeueAfter: interval}, nil
+	}
 	snap, err := r.Target.Snapshot(ctx)
 	if err != nil {
 		// Keep the old status rather than write wrong numbers; retried with backoff.
@@ -109,11 +128,6 @@ func (r *TokenBudgetReconciler) Reconcile(ctx context.Context, _ reconcile.Reque
 	}
 	if err := errors.Join(errs...); err != nil {
 		return reconcile.Result{}, err
-	}
-
-	interval := r.StatusInterval
-	if interval <= 0 {
-		interval = DefaultStatusInterval
 	}
 	return reconcile.Result{RequeueAfter: interval}, nil
 }
@@ -171,6 +185,10 @@ func desiredStatus(tb *budgetv1.TokenBudget, conflict string, snap meter.Snapsho
 //
 // One extra event is sent at start, so the proxy gets a config (possibly
 // empty) even in a cluster without any TokenBudget.
+//
+// The controller runs on every replica, leader or not (NeedLeaderElection
+// false): each replica must apply the config to its own memory. Only status
+// writes wait for leadership (IsLeader).
 func (r *TokenBudgetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	toAll := func(context.Context, client.Object) []reconcile.Request {
 		return []reconcile.Request{allBudgets}
@@ -184,6 +202,7 @@ func (r *TokenBudgetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(toAll),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		WatchesRawSource(source.Channel(kick, handler.EnqueueRequestsFromMapFunc(toAll))).
+		WithOptions(controller.Options{NeedLeaderElection: new(false)}).
 		Complete(r); err != nil {
 		return fmt.Errorf("set up TokenBudget controller: %w", err)
 	}

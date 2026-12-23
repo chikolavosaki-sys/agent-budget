@@ -147,3 +147,17 @@ func TestRunSweeper(t *testing.T) {
 		t.Fatal("runSweeper did not stop when its context ended")
 	}
 }
+
+func TestClosed(t *testing.T) {
+	ch := make(chan struct{})
+	isLeader := closed(ch)
+	if isLeader() {
+		t.Error("leader before the channel was closed")
+	}
+	close(ch)
+	for range 2 { // asking again must not block or change the answer
+		if !isLeader() {
+			t.Error("not leader after the channel was closed")
+		}
+	}
+}

@@ -225,3 +225,31 @@ func TestReserveErrorNamesTheBudget(t *testing.T) {
 		t.Errorf("err = %v, want it to contain %q", err, want)
 	}
 }
+
+// TestReserveIsOneStep: all workers start at the same moment and keep their
+// reservations until everyone is done, so they all fight for the same
+// tokens. A Store that checks and reserves in two separate steps lets two
+// requests both see "enough left", and more is granted than the budget has.
+// (TestReservationsNeverOvershoot misses that bug: it does not race hard
+// enough, and it trusts the store's own counters, which the bug also breaks.)
+func TestReserveIsOneStep(t *testing.T) {
+	for range 20 {
+		m := testMeter(t) // team pay: 100; agent free has no own budget
+		start := make(chan struct{})
+		var granted atomic.Int64
+		var wg sync.WaitGroup
+		for range 200 {
+			wg.Go(func() {
+				<-start // everyone waits at the same starting line
+				if r, err := m.Reserve("free", 1, 1); err == nil {
+					granted.Add(r.Tokens()) // held, never settled during the race
+				}
+			})
+		}
+		close(start) // go!
+		wg.Wait()
+		if got := granted.Load(); got != 100 {
+			t.Fatalf("granted %d tokens of a 100-token budget, want exactly 100", got)
+		}
+	}
+}

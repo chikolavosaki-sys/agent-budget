@@ -18,7 +18,7 @@ func allow(t testing.TB, m *Meter, agent string) error {
 }
 
 // snap, settle and record call the meter and report an error as a test
-// failure: the memory store never fails. Safe to use from goroutines.
+// failure: a working store never fails. Safe to use from goroutines.
 func snap(t testing.TB, m *Meter) Snapshot {
 	t.Helper()
 	s, err := m.Snapshot(t.Context())
@@ -44,16 +44,17 @@ func record(t testing.TB, m *Meter, agent string, tokens int64) {
 
 // testMeter: team "pay" (100 tokens) with agents "bot" (own limit 30) and
 // "free" (no own limit); team "search" (1000) with agent "finder".
+// With VALKEY_ADDR set, it counts in Valkey (see newTestStore).
 func testMeter(t *testing.T) *Meter {
 	t.Helper()
-	m, err := New(Config{
+	m, err := NewWithStore(Config{
 		Teams: map[string]int64{"pay": 100, "search": 1000},
 		Agents: map[string]AgentBudget{
 			"bot":    {Team: "pay", Limit: ptr(30)},
 			"free":   {Team: "pay"},
 			"finder": {Team: "search"},
 		},
-	})
+	}, newTestStore(t))
 	if err != nil {
 		t.Fatal(err)
 	}

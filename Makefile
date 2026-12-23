@@ -11,6 +11,9 @@ KIND_CLUSTER ?= agent-budget
 # What kind-deploy installs: config/default, or config/observability (adds
 # Prometheus, Jaeger and Grafana).
 DEPLOY_DIR   ?= config/default
+# Throwaway Valkey for `make test-valkey` (Docker, localhost only).
+VALKEY_IMAGE ?= valkey/valkey:9.2.2
+VALKEY_PORT  ?= 6379
 # Always talk to the kind cluster, never to whatever kubectl points at.
 KUBECTL_KIND  = $(KUBECTL) --context kind-$(KIND_CLUSTER)
 
@@ -29,7 +32,7 @@ SETUP_ENVTEST  := $(LOCALBIN)/setup-envtest
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
 	docker-build kind-up kind-down kind-load kind-deploy kind-undeploy demo \
-	demo-observe kind-ports
+	demo-observe kind-ports valkey-up valkey-down test-valkey
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -46,6 +49,18 @@ cover: envtest-assets ## Run tests and show a coverage report
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 		go test -race -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out
+
+valkey-up: ## Start a throwaway Valkey on 127.0.0.1:$(VALKEY_PORT) (Docker); data is lost when it stops
+	docker run -d --rm --name agent-budget-valkey -p 127.0.0.1:$(VALKEY_PORT):6379 $(VALKEY_IMAGE)
+	@until docker exec agent-budget-valkey valkey-cli ping >/dev/null 2>&1; do sleep 0.2; done
+
+valkey-down: ## Stop the throwaway Valkey
+	docker rm -f agent-budget-valkey
+
+test-valkey: ## Run the meter tests against a real Valkey: valkey-up, tests, valkey-down
+	$(MAKE) valkey-up
+	VALKEY_ADDR=127.0.0.1:$(VALKEY_PORT) go test -race -count=1 ./internal/meter/; \
+		status=$$?; $(MAKE) valkey-down; exit $$status
 
 lint: ## Run golangci-lint
 	$(GOLANGCI_LINT) run

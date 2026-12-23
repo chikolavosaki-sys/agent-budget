@@ -84,8 +84,12 @@ type Reservation struct {
 }
 
 // New returns a Meter for cfg. Every agent's team must have a budget.
-func New(cfg Config) (*Meter, error) {
-	m := &Meter{store: newMemoryStore()}
+func New(cfg Config) (*Meter, error) { return NewWithStore(cfg, newMemoryStore()) }
+
+// NewWithStore returns a Meter for cfg that keeps its counters in store
+// (for example a ValkeyStore shared by several proxies).
+func NewWithStore(cfg Config, store Store) (*Meter, error) {
+	m := &Meter{store: store}
 	if err := m.Update(cfg); err != nil {
 		return nil, err
 	}

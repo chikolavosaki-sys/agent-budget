@@ -1,15 +1,20 @@
-# Demo install: the CRD, the proxy (with its RBAC) and the fake LLM, all in
-# the "agent-budget" namespace.
+# Demo install: the CRD, the proxy (2 replicas, with its RBAC), Valkey for
+# the shared counters and the fake LLM, all in the "agent-budget" namespace.
 #
 #   kubectl apply -k config/default
 #
 # For a real provider: change UPSTREAM_URL in config/proxy/deployment.yaml and
 # create the key Secret:
 #   kubectl -n agent-budget create secret generic agent-budget-upstream --from-literal=api-key=...
+#
+# The Valkey password Secret must exist first (`make kind-deploy` creates a
+# random one in kind; elsewhere create your own):
+#   kubectl -n agent-budget create secret generic agent-budget-valkey --from-literal=password=...
 namespace: agent-budget
 resources:
   - namespace.yaml
   - ../crd
   - ../rbac
   - ../proxy
+  - ../valkey
   - ../fakellm

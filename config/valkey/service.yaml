@@ -1,0 +1,16 @@
+# Headless Service: its DNS name points straight at the Valkey pod.
+# Only reachable inside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-budget-valkey
+  labels:
+    app.kubernetes.io/name: agent-budget-valkey
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: agent-budget-valkey
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: valkey

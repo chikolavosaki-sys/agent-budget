@@ -5,13 +5,15 @@ metadata:
   labels:
     app.kubernetes.io/name: agent-budget-proxy
 spec:
-  # Exactly one copy: token counters live in this pod's memory. Two copies
-  # would each count half the traffic (fixed in M5 with shared storage).
-  replicas: 1
-  # Recreate = stop the old pod before starting the new one, so two proxies
-  # never count at the same time during an update.
+  # Two copies share one set of counters in Valkey (BUDGET_STORE=valkey), so
+  # either may take any request. Only the leader writes TokenBudget status.
+  replicas: 2
+  # Start a new pod before stopping an old one: no gap during an update.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: agent-budget-proxy
@@ -45,6 +47,19 @@ spec:
                   name: agent-budget-upstream
                   key: api-key
                   optional: true
+            - name: BUDGET_STORE
+              value: valkey
+            - name: VALKEY_ADDR
+              value: agent-budget-valkey:6379
+            - name: VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agent-budget-valkey
+                  key: password # not optional: without it the proxy cannot count
+            - name: POD_NAMESPACE # where the leader-election Lease lives
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           ports:
             - name: http
               containerPort: 8080

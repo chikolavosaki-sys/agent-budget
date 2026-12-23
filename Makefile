@@ -31,7 +31,7 @@ SETUP_ENVTEST  := $(LOCALBIN)/setup-envtest
 
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
-	docker-build kind-up kind-down kind-load kind-deploy kind-undeploy demo \
+	docker-build kind-up kind-down kind-load kind-secrets kind-deploy kind-undeploy demo \
 	demo-observe kind-ports valkey-up valkey-down test-valkey
 
 help: ## Show this help
@@ -100,10 +100,17 @@ kind-down: $(KIND) ## Delete the local kind cluster
 kind-load: $(KIND) docker-build ## Build the image and copy it into the kind cluster
 	$(KIND) load docker-image $(IMG) --name $(KIND_CLUSTER)
 
-kind-deploy: $(KUBECTL) ## Install DEPLOY_DIR (default: CRD, proxy, fake LLM) into kind, then wait until ready
+kind-secrets: $(KUBECTL) ## Create the Valkey password Secret in kind if it does not exist (never printed)
+	@$(KUBECTL_KIND) create namespace agent-budget --dry-run=client -o yaml | $(KUBECTL_KIND) apply -f - >/dev/null
+	@$(KUBECTL_KIND) -n agent-budget get secret agent-budget-valkey >/dev/null 2>&1 || \
+		$(KUBECTL_KIND) -n agent-budget create secret generic agent-budget-valkey \
+			--from-literal=password="$$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+
+kind-deploy: $(KUBECTL) kind-secrets ## Install DEPLOY_DIR (default: CRD, proxy, Valkey, fake LLM) into kind, then wait until ready
 	$(KUBECTL_KIND) apply -k $(DEPLOY_DIR)
 	@# Restart our pods so they use the image just loaded (the tag stays the same).
 	$(KUBECTL_KIND) -n agent-budget rollout restart deployment agent-budget-proxy fakellm
+	$(KUBECTL_KIND) -n agent-budget rollout status statefulset agent-budget-valkey --timeout=180s
 	$(KUBECTL_KIND) -n agent-budget rollout status deployment --timeout=180s
 
 kind-undeploy: $(KUBECTL) ## Remove everything kind-deploy installed

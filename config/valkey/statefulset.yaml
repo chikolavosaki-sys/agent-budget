@@ -1,0 +1,83 @@
+# Valkey keeps the token counters for every proxy replica (BUDGET_STORE=valkey).
+# One pod with its own disk: counters survive pod restarts. AOF writes every
+# change to disk; at most about 1 s of changes can be lost in a crash.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: agent-budget-valkey
+  labels:
+    app.kubernetes.io/name: agent-budget-valkey
+spec:
+  replicas: 1 # one server: our Lua scripts need one Valkey, not a cluster
+  serviceName: agent-budget-valkey
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-budget-valkey
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-budget-valkey
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999 # the image's "valkey" user
+        runAsGroup: 999
+        fsGroup: 999 # lets that user write to the volume
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: valkey/valkey:9.2.2
+          args:
+            - valkey-server
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - everysec
+            - --maxmemory
+            - 200mb
+            # Never drop keys when memory is full: a dropped counter would
+            # reset a budget (fail open). Refused writes give 503 instead.
+            - --maxmemory-policy
+            - noeviction
+            - --requirepass
+            - $(VALKEY_PASSWORD) # filled in by Kubernetes from the env var below
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: agent-budget-valkey
+                  key: password
+          ports:
+            - name: valkey
+              containerPort: 6379
+          readinessProbe:
+            tcpSocket:
+              port: valkey
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: valkey
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true # it writes only to /data
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

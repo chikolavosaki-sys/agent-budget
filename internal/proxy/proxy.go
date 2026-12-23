@@ -297,8 +297,14 @@ func (p *Proxy) reserve(w http.ResponseWriter, r *http.Request, info requestInfo
 func (p *Proxy) settle(reqCtx context.Context, info requestInfo, res *meter.Reservation, actual int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), settleTimeout)
 	defer cancel()
-	if err := p.budget.Settle(ctx, res, actual); err != nil {
-		p.logger.WarnContext(ctx, "could not settle reservation: tokens stay held",
+	err := p.budget.Settle(ctx, res, actual)
+	switch {
+	case err == nil:
+	case errors.Is(err, meter.ErrReservationExpired):
+		p.logger.WarnContext(ctx, "call outlived its reservation: the whole reservation was charged",
+			slog.String("agent", info.agent), slog.String("team", info.team))
+	default:
+		p.logger.WarnContext(ctx, "could not settle reservation: it stays held until it expires, then is charged in full",
 			slog.String("agent", info.agent), slog.String("team", info.team),
 			slog.String("error", err.Error()))
 	}

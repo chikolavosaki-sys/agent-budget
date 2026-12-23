@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/valkey-io/valkey-go"
 )
@@ -14,8 +15,11 @@ const maxExact = 1 << 53
 
 // reserveLua is the budget rule of grant(), run inside Valkey so that check
 // and reserve are one atomic step for every proxy replica.
-// KEYS: agent hash, team hash. ARGV: agent limit ("" = none), team limit,
-// input, max output. Returns {ok, maxOutput, held, left, byAgent}.
+// On success it also records the hold: a hash {agent, team, held} and its
+// expiry in the holds sorted set.
+// KEYS: agent hash, team hash, holds sorted set, hold hash. ARGV: agent limit
+// ("" = none), team limit, input, max output, hold id, expiry (unix ms).
+// Returns {ok, maxOutput, held, left, byAgent}.
 const reserveLua = `
 local a = redis.call('HMGET', KEYS[1], 'used', 'reserved')
 local t = redis.call('HMGET', KEYS[2], 'used', 'reserved')
@@ -32,12 +36,20 @@ if maxOut > 0 and out < 1 then return {0, 0, 0, left, byAgent} end
 local held = input + out
 redis.call('HINCRBY', KEYS[1], 'reserved', held)
 redis.call('HINCRBY', KEYS[2], 'reserved', held)
+redis.call('HSET', KEYS[4], 'agent', KEYS[1], 'team', KEYS[2], 'held', held)
+redis.call('ZADD', KEYS[3], ARGV[6], ARGV[5])
 return {1, out, held, left, byAgent}`
 
-// settleLua frees held tokens and charges actual ones, on both hashes at once.
-// KEYS: agent hash, team hash. ARGV: held, actual.
+// settleLua releases a hold: it frees its tokens and charges actual ones, on
+// both hashes at once. Whoever removes the hold from the sorted set first —
+// settle or sweep — charges it; the other changes nothing. Returns 1 if the
+// hold was released, 0 if it had already expired.
+// KEYS: agent hash, team hash, holds sorted set, hold hash. ARGV: id, actual.
 const settleLua = `
-local held, actual = tonumber(ARGV[1]), tonumber(ARGV[2])
+if redis.call('ZREM', KEYS[3], ARGV[1]) == 0 then return 0 end
+local held = tonumber(redis.call('HGET', KEYS[4], 'held')) or 0
+local actual = tonumber(ARGV[2])
+redis.call('DEL', KEYS[4])
 redis.call('HINCRBY', KEYS[1], 'reserved', -held)
 redis.call('HINCRBY', KEYS[2], 'reserved', -held)
 if actual > 0 then
@@ -46,14 +58,50 @@ if actual > 0 then
 end
 return 1`
 
+// chargeLua adds tokens to used on both hashes. KEYS: agent, team. ARGV: tokens.
+const chargeLua = `
+redis.call('HINCRBY', KEYS[1], 'used', ARGV[1])
+redis.call('HINCRBY', KEYS[2], 'used', ARGV[1])
+return 1`
+
+// sweepLua ends up to ARGV[2] holds that expired at or before ARGV[1]
+// (unix ms) and moves each whole hold from reserved to used. It reads the
+// agent and team keys from the hold, so it cannot name them in KEYS: fine on
+// one Valkey server, not on a Valkey cluster.
+// KEYS: holds sorted set. ARGV: now, max holds, hold key prefix.
+const sweepLua = `
+local ids = redis.call('ZRANGE', KEYS[1], '-inf', ARGV[1], 'BYSCORE', 'LIMIT', 0, tonumber(ARGV[2]))
+for _, id in ipairs(ids) do
+  local key = ARGV[3] .. id
+  local h = redis.call('HMGET', key, 'agent', 'team', 'held')
+  local held = tonumber(h[3]) or 0
+  if h[1] and h[2] then
+    redis.call('HINCRBY', h[1], 'reserved', -held)
+    redis.call('HINCRBY', h[1], 'used', held)
+    redis.call('HINCRBY', h[2], 'reserved', -held)
+    redis.call('HINCRBY', h[2], 'used', held)
+  end
+  redis.call('ZREM', KEYS[1], id)
+  redis.call('DEL', key)
+end
+return #ids`
+
+// sweepBatch is how many holds one sweep script ends at most, so one call
+// never blocks Valkey for long (a script runs without interruption).
+const sweepBatch = 100
+
 // ValkeyStore keeps the counters in Valkey, so every proxy replica shares
 // them and they survive a proxy restart. Each agent and each team is one
-// hash with the fields "used" and "reserved". Safe for concurrent use.
+// hash with the fields "used" and "reserved"; every unsettled reservation
+// is a hold (a hash, plus its expiry in one sorted set). Needs one Valkey
+// server, not a cluster. Safe for concurrent use.
 type ValkeyStore struct {
 	client  valkey.Client
-	prefix  string // keys: prefix+"agent:"+name, prefix+"team:"+name
+	prefix  string // keys: prefix+"agent:"+name, prefix+"team:"+name, prefix+"holds", prefix+"hold:"+id
 	reserve *valkey.Lua
 	settle  *valkey.Lua
+	charge  *valkey.Lua
+	sweep   *valkey.Lua
 }
 
 // NewValkeyStore returns a store that uses client and puts prefix before
@@ -64,11 +112,15 @@ func NewValkeyStore(client valkey.Client, prefix string) *ValkeyStore {
 		prefix:  prefix,
 		reserve: valkey.NewLuaScript(reserveLua),
 		settle:  valkey.NewLuaScript(settleLua),
+		charge:  valkey.NewLuaScript(chargeLua),
+		sweep:   valkey.NewLuaScript(sweepLua),
 	}
 }
 
 func (s *ValkeyStore) agentKey(name string) string { return s.prefix + "agent:" + name }
 func (s *ValkeyStore) teamKey(name string) string  { return s.prefix + "team:" + name }
+func (s *ValkeyStore) holdsKey() string            { return s.prefix + "holds" }
+func (s *ValkeyStore) holdKey(id string) string    { return s.prefix + "hold:" + id }
 
 // Reserve runs reserveLua.
 func (s *ValkeyStore) Reserve(ctx context.Context, req Request) (Result, error) {
@@ -81,8 +133,9 @@ func (s *ValkeyStore) Reserve(ctx context.Context, req Request) (Result, error) 
 		agentLimit = itoa(*req.AgentLimit)
 	}
 	v, err := ints(s.reserve.Exec(ctx, s.client,
-		[]string{s.agentKey(req.Agent), s.teamKey(req.Team)},
-		[]string{agentLimit, itoa(req.TeamLimit), itoa(req.Input), itoa(req.MaxOutput)}), 5)
+		[]string{s.agentKey(req.Agent), s.teamKey(req.Team), s.holdsKey(), s.holdKey(req.ID)},
+		[]string{agentLimit, itoa(req.TeamLimit), itoa(req.Input), itoa(req.MaxOutput),
+			req.ID, itoa(req.Expires.UnixMilli())}), 5)
 	if err != nil {
 		return Result{}, fmt.Errorf("valkey reserve: %w", err)
 	}
@@ -90,13 +143,43 @@ func (s *ValkeyStore) Reserve(ctx context.Context, req Request) (Result, error) 
 }
 
 // Settle runs settleLua.
-func (s *ValkeyStore) Settle(ctx context.Context, agent, team string, held, actual int64) error {
-	err := s.settle.Exec(ctx, s.client, []string{s.agentKey(agent), s.teamKey(team)},
-		[]string{itoa(held), itoa(max(actual, 0))}).Error()
+func (s *ValkeyStore) Settle(ctx context.Context, id, agent, team string, actual int64) (bool, error) {
+	released, err := s.settle.Exec(ctx, s.client,
+		[]string{s.agentKey(agent), s.teamKey(team), s.holdsKey(), s.holdKey(id)},
+		[]string{id, itoa(max(actual, 0))}).ToInt64()
 	if err != nil {
-		return fmt.Errorf("valkey settle: %w", err)
+		return false, fmt.Errorf("valkey settle: %w", err)
+	}
+	return released == 1, nil
+}
+
+// Charge runs chargeLua.
+func (s *ValkeyStore) Charge(ctx context.Context, agent, team string, tokens int64) error {
+	if tokens <= 0 {
+		return nil
+	}
+	err := s.charge.Exec(ctx, s.client, []string{s.agentKey(agent), s.teamKey(team)}, []string{itoa(tokens)}).Error()
+	if err != nil {
+		return fmt.Errorf("valkey charge: %w", err)
 	}
 	return nil
+}
+
+// Sweep runs sweepLua until no expired hold is left (each run ends at most
+// sweepBatch holds).
+func (s *ValkeyStore) Sweep(ctx context.Context, now time.Time) (int, error) {
+	total := 0
+	for {
+		n, err := s.sweep.Exec(ctx, s.client, []string{s.holdsKey()},
+			[]string{itoa(now.UnixMilli()), strconv.Itoa(sweepBatch), s.holdKey("")}).ToInt64()
+		if err != nil {
+			return total, fmt.Errorf("valkey sweep: %w", err)
+		}
+		total += int(n)
+		if n < sweepBatch {
+			return total, nil
+		}
+	}
 }
 
 // Counts reads all hashes in one round trip (one HMGET per agent and team).

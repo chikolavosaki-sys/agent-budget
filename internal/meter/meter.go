@@ -6,13 +6,20 @@ package meter
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 )
+
+// DefaultHoldTTL is how long a reservation is held if it is never settled
+// (its proxy died, or the store could not be reached). Then it is charged
+// in full. A call that runs longer than this is charged in full too.
+const DefaultHoldTTL = 15 * time.Minute
 
 var (
 	// ErrUnknownAgent means the meter has never heard of this agent. We fail
@@ -25,6 +32,9 @@ var (
 	// ErrStoreUnavailable means the counters could not be read or changed.
 	// The budget state is unknown, so the request is refused (fail closed).
 	ErrStoreUnavailable = errors.New("budget store unavailable")
+	// ErrReservationExpired means a call outlived its reservation: the hold
+	// expired before Settle, and its whole size was charged then.
+	ErrReservationExpired = errors.New("reservation expired before it was settled")
 )
 
 // AgentBudget says which team an agent belongs to and, optionally, how many
@@ -70,13 +80,15 @@ type Meter struct {
 
 	// Used and reserved tokens. Update never touches them, so a config change
 	// does not forget what was spent or what running requests hold.
-	store Store
+	store   Store
+	holdTTL time.Duration
 }
 
 // Reservation holds tokens for one request until Settle. MaxOutput is how
 // many answer tokens the request may use; the proxy puts it in max_tokens.
 type Reservation struct {
 	MaxOutput int64
+	id        string // the store's hold
 	agent     string
 	team      string // the team at reserve time, so Settle frees the same one
 	tokens    int64  // input estimate + MaxOutput
@@ -84,12 +96,16 @@ type Reservation struct {
 }
 
 // New returns a Meter for cfg. Every agent's team must have a budget.
-func New(cfg Config) (*Meter, error) { return NewWithStore(cfg, newMemoryStore()) }
+func New(cfg Config) (*Meter, error) { return NewWithStore(cfg, newMemoryStore(), 0) }
 
 // NewWithStore returns a Meter for cfg that keeps its counters in store
-// (for example a ValkeyStore shared by several proxies).
-func NewWithStore(cfg Config, store Store) (*Meter, error) {
-	m := &Meter{store: store}
+// (for example a ValkeyStore shared by several proxies). Unsettled
+// reservations expire after holdTTL (0 = DefaultHoldTTL); see Sweep.
+func NewWithStore(cfg Config, store Store, holdTTL time.Duration) (*Meter, error) {
+	if holdTTL <= 0 {
+		holdTTL = DefaultHoldTTL
+	}
+	m := &Meter{store: store, holdTTL: holdTTL}
 	if err := m.Update(cfg); err != nil {
 		return nil, err
 	}
@@ -134,7 +150,7 @@ func (m *Meter) Record(ctx context.Context, agent string, tokens int64) error {
 	if !ok || tokens <= 0 {
 		return nil
 	}
-	if err := m.store.Settle(ctx, agent, team, 0, tokens); err != nil {
+	if err := m.store.Charge(ctx, agent, team, tokens); err != nil {
 		return fmt.Errorf("agent %q: %w: %w", agent, ErrStoreUnavailable, err)
 	}
 	return nil
@@ -155,7 +171,10 @@ func (m *Meter) Reserve(ctx context.Context, agent string, input, maxOutput int6
 	input, maxOutput = max(input, 0), max(maxOutput, 0) // never trust negative numbers
 	m.mu.RLock()
 	team, known := m.agentTeam[agent]
-	req := Request{Agent: agent, Team: team, TeamLimit: m.teamLimit[team], Input: input, MaxOutput: maxOutput}
+	req := Request{
+		ID: rand.Text(), Expires: time.Now().Add(m.holdTTL),
+		Agent: agent, Team: team, TeamLimit: m.teamLimit[team], Input: input, MaxOutput: maxOutput,
+	}
 	if limit, ok := m.agentLimit[agent]; ok {
 		req.AgentLimit = &limit
 	}
@@ -171,7 +190,7 @@ func (m *Meter) Reserve(ctx context.Context, agent string, input, maxOutput int6
 	if !res.OK {
 		return nil, refusal(req, res)
 	}
-	return &Reservation{MaxOutput: res.MaxOutput, agent: agent, team: team, tokens: res.Held}, nil
+	return &Reservation{MaxOutput: res.MaxOutput, id: req.ID, agent: agent, team: team, tokens: res.Held}, nil
 }
 
 // refusal builds the error for a refused Reserve. It names the budget that
@@ -195,15 +214,31 @@ func refusal(req Request, res Result) error {
 // actual ones to the agent and the team it was reserved for. Call it exactly
 // once per reservation, on every path (use defer); a second call does nothing.
 // A failed Settle is not retried: the store may have applied it already, and
-// doing it twice would charge twice.
+// doing it twice would charge twice; the hold expires instead (see Sweep).
+// Errors wrap ErrStoreUnavailable or ErrReservationExpired.
 func (m *Meter) Settle(ctx context.Context, r *Reservation, actual int64) error {
 	if r == nil || !r.settled.CompareAndSwap(false, true) {
 		return nil // nil, or already settled
 	}
-	if err := m.store.Settle(ctx, r.agent, r.team, r.tokens, actual); err != nil {
+	released, err := m.store.Settle(ctx, r.id, r.agent, r.team, actual)
+	if err != nil {
 		return fmt.Errorf("agent %q: settle %d tokens: %w: %w", r.agent, r.tokens, ErrStoreUnavailable, err)
 	}
+	if !released {
+		return fmt.Errorf("agent %q: %d tokens charged: %w", r.agent, r.tokens, ErrReservationExpired)
+	}
 	return nil
+}
+
+// Sweep ends reservations that expired at or before now without being
+// settled, charging each in full (fail closed). Call it regularly: from every
+// proxy is fine, each hold ends once. It returns how many it ended.
+func (m *Meter) Sweep(ctx context.Context, now time.Time) (int, error) {
+	n, err := m.store.Sweep(ctx, now)
+	if err != nil {
+		return n, fmt.Errorf("sweep expired reservations: %w: %w", ErrStoreUnavailable, err)
+	}
+	return n, nil
 }
 
 // Snapshot returns the usage of every team and every agent, sorted by name.

@@ -1,6 +1,9 @@
 package meter
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Store keeps the token counters (used and reserved) per agent and per team.
 // The limits are not stored: the Meter passes them in with every call, so a
@@ -9,15 +12,28 @@ type Store interface {
 	// Reserve checks the agent's and the team's budget and, if this request
 	// fits, holds its tokens on both, in one atomic step. A refusal is a
 	// Result with OK false, not an error; err is only for a broken store.
+	// A successful Reserve also records hold req.ID, which expires at
+	// req.Expires unless Settle releases it first.
 	Reserve(ctx context.Context, req Request) (Result, error)
-	// Settle frees held tokens and charges actual ones (≤ 0: nothing).
-	Settle(ctx context.Context, agent, team string, held, actual int64) error
+	// Settle releases hold id: it frees the held tokens and charges actual
+	// ones (≤ 0: nothing). released is false when the hold had already
+	// expired and been swept: its whole size was charged then, and Settle
+	// changes nothing.
+	Settle(ctx context.Context, id, agent, team string, actual int64) (released bool, err error)
+	// Charge adds tokens to used without a hold (corrections, tests).
+	Charge(ctx context.Context, agent, team string, tokens int64) error
+	// Sweep ends every hold that expired at or before now and charges its whole
+	// size: its real usage will never arrive (fail closed). It returns how
+	// many holds it ended; a store may end only some per call.
+	Sweep(ctx context.Context, now time.Time) (int, error)
 	// Counts returns the counters of the named agents and teams.
 	Counts(ctx context.Context, agents, teams []string) (Counts, error)
 }
 
 // Request is one reservation and the limits that apply to it.
 type Request struct {
+	ID          string    // unique per reservation
+	Expires     time.Time // when the hold is swept if it was not settled
 	Agent, Team string
 	AgentLimit  *int64 // nil: the agent has no budget of its own
 	TeamLimit   int64

@@ -54,7 +54,7 @@ func testMeter(t *testing.T) *Meter {
 			"free":   {Team: "pay"},
 			"finder": {Team: "search"},
 		},
-	}, newTestStore(t))
+	}, newTestStore(t), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

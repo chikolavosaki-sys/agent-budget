@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The team "pay" has 100 tokens; its agent "bot" has 30 of its own and
@@ -261,9 +262,11 @@ type brokenStore struct{}
 var errDown = errors.New("dial tcp: connection refused")
 
 func (brokenStore) Reserve(context.Context, Request) (Result, error) { return Result{}, errDown }
-func (brokenStore) Settle(context.Context, string, string, int64, int64) error {
-	return errDown
+func (brokenStore) Settle(context.Context, string, string, string, int64) (bool, error) {
+	return false, errDown
 }
+func (brokenStore) Charge(context.Context, string, string, int64) error { return errDown }
+func (brokenStore) Sweep(context.Context, time.Time) (int, error)       { return 0, errDown }
 func (brokenStore) Counts(context.Context, []string, []string) (Counts, error) {
 	return Counts{}, errDown
 }

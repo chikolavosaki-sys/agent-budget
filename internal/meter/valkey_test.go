@@ -36,7 +36,7 @@ func TestValkeyStoreIsUsed(t *testing.T) {
 	if !ok {
 		t.Skip("VALKEY_ADDR is not set: the meter tests ran against the memory store")
 	}
-	m, err := NewWithStore(Config{Teams: map[string]int64{"pay": 100}, Agents: map[string]AgentBudget{"bot": {Team: "pay"}}}, store)
+	m, err := NewWithStore(Config{Teams: map[string]int64{"pay": 100}, Agents: map[string]AgentBudget{"bot": {Team: "pay"}}}, store, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

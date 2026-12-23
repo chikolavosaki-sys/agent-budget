@@ -280,11 +280,16 @@ func readyHandler(ready func() bool) http.Handler {
 
 // budgetsHandler shows every team's and agent's live usage as JSON.
 func budgetsHandler(s *state.State) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		snap, err := s.Snapshot(r.Context())
+		if err != nil {
+			http.Error(w, "budget state is unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(s.Snapshot())
+		_ = enc.Encode(snap)
 	})
 }
 

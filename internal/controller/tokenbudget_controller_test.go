@@ -136,11 +136,13 @@ func TestControllerWithEnvtest(t *testing.T) {
 	})
 
 	t.Run("usage in the proxy shows up in the status", func(t *testing.T) {
-		r, err := live.Reserve("default/invoice-bot", 0, 0)
+		r, err := live.Reserve(t.Context(), "default/invoice-bot", 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		live.Settle(r, 30)
+		if err := live.Settle(t.Context(), r, 30); err != nil {
+			t.Fatal(err)
+		}
 		eventually(t, func() error {
 			st := get("payments").Status
 			if st.Used != 30 || st.Remaining != 70 {
@@ -154,7 +156,7 @@ func TestControllerWithEnvtest(t *testing.T) {
 	})
 
 	t.Run("lowering the limit in YAML blocks the agent live", func(t *testing.T) {
-		if err := allow(live, "default/invoice-bot"); err != nil {
+		if err := allow(t, live, "default/invoice-bot"); err != nil {
 			t.Fatalf("before the change: %v", err)
 		}
 		tb := get("payments")
@@ -163,12 +165,12 @@ func TestControllerWithEnvtest(t *testing.T) {
 			t.Fatal(err)
 		}
 		eventually(t, func() error {
-			if err := allow(live, "default/invoice-bot"); !errors.Is(err, meter.ErrOverBudget) {
+			if err := allow(t, live, "default/invoice-bot"); !errors.Is(err, meter.ErrOverBudget) {
 				return fmt.Errorf("Allow = %w, want ErrOverBudget", err)
 			}
 			return nil
 		})
-		if got := snapshotUsed(live, "default/invoice-bot"); got != 30 {
+		if got := snapshotUsed(t, live, "default/invoice-bot"); got != 30 {
 			t.Errorf("used = %d after the change, want 30 (usage is kept)", got)
 		}
 	})
@@ -265,8 +267,12 @@ func startEnvtest(t *testing.T) *rest.Config {
 
 func ptr(n int64) *int64 { return &n }
 
-func snapshotUsed(s *state.State, agent string) int64 {
-	for _, u := range s.Snapshot().Agents {
+func snapshotUsed(t testing.TB, s *state.State, agent string) int64 {
+	snap, err := s.Snapshot(t.Context())
+	if err != nil {
+		t.Errorf("snapshot: %v", err)
+	}
+	for _, u := range snap.Agents {
 		if u.Name == agent {
 			return u.Used
 		}
@@ -292,8 +298,10 @@ func eventually(t *testing.T, check func() error) {
 }
 
 // allow asks "may agent send a request?" with a zero-token reservation.
-func allow(s *state.State, agent string) error {
-	r, err := s.Reserve(agent, 0, 0)
-	s.Settle(r, 0)
+func allow(t testing.TB, s *state.State, agent string) error {
+	r, err := s.Reserve(t.Context(), agent, 0, 0)
+	if err := s.Settle(t.Context(), r, 0); err != nil {
+		t.Errorf("settle: %v", err)
+	}
 	return err
 }

@@ -4,6 +4,7 @@
 package state
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -67,15 +68,17 @@ func (s *State) Lookup(key string) (agents.Agent, bool) {
 }
 
 // Reserve holds tokens for one request of agent (see meter.Meter.Reserve).
-func (s *State) Reserve(agent string, input, maxOutput int64) (*meter.Reservation, error) {
-	return s.meter.Reserve(agent, input, maxOutput)
+func (s *State) Reserve(ctx context.Context, agent string, input, maxOutput int64) (*meter.Reservation, error) {
+	return s.meter.Reserve(ctx, agent, input, maxOutput)
 }
 
 // Settle ends a reservation and charges the real tokens.
-func (s *State) Settle(r *meter.Reservation, actual int64) { s.meter.Settle(r, actual) }
+func (s *State) Settle(ctx context.Context, r *meter.Reservation, actual int64) error {
+	return s.meter.Settle(ctx, r, actual)
+}
 
 // Snapshot returns the current usage of every team and agent.
-func (s *State) Snapshot() meter.Snapshot { return s.meter.Snapshot() }
+func (s *State) Snapshot(ctx context.Context) (meter.Snapshot, error) { return s.meter.Snapshot(ctx) }
 
 // MeterConfig turns a Registry into the limits the meter needs.
 func MeterConfig(r *agents.Registry) meter.Config {

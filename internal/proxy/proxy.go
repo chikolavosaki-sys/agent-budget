@@ -45,14 +45,18 @@ type Identifier interface {
 type Budget interface {
 	// Reserve holds input + up to maxOutput tokens for the agent and its team.
 	// The granted answer size is Reservation.MaxOutput. Errors wrap
-	// meter.ErrOverBudget, meter.ErrUnknownAgent or meter.ErrNoBudget.
-	Reserve(agent string, input, maxOutput int64) (*meter.Reservation, error)
+	// meter.ErrOverBudget, meter.ErrUnknownAgent, meter.ErrNoBudget or
+	// meter.ErrStoreUnavailable.
+	Reserve(ctx context.Context, agent string, input, maxOutput int64) (*meter.Reservation, error)
 	// Settle frees the reservation and charges the real tokens.
-	Settle(r *meter.Reservation, actual int64)
+	Settle(ctx context.Context, r *meter.Reservation, actual int64) error
 }
 
 // DefaultMaxTokens is the answer size reserved when a request sets no cap.
 const DefaultMaxTokens = 4096
+
+// settleTimeout bounds how long ending a reservation may take.
+const settleTimeout = 5 * time.Second
 
 // Telemetry explains spend (dashboards); it never blocks a request.
 // *telemetry.Metrics implements it. Implementations must be safe for
@@ -207,7 +211,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Runs on every path from here on, so a reservation never leaks.
-		defer func() { p.budget.Settle(res, info.outcome.charge(res)) }()
+		defer func() { p.settle(r.Context(), info, res, info.outcome.charge(res)) }()
 	}
 
 	body, err := q.encode()
@@ -263,7 +267,7 @@ func (p *Proxy) reserve(w http.ResponseWriter, r *http.Request, info requestInfo
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return nil, false
 	}
-	res, err := p.budget.Reserve(info.agent, q.inputEstimate(), perChoice*choices)
+	res, err := p.budget.Reserve(r.Context(), info.agent, q.inputEstimate(), perChoice*choices)
 	if err != nil {
 		p.reject(w, r, info, err)
 		return nil, false
@@ -273,7 +277,7 @@ func (p *Proxy) reserve(w http.ResponseWriter, r *http.Request, info requestInfo
 	}
 	granted := res.MaxOutput / choices
 	if granted < 1 {
-		p.budget.Settle(res, 0)
+		p.settle(r.Context(), info, res, 0)
 		p.reject(w, r, info, fmt.Errorf("agent %q: no tokens left for %d answers: %w",
 			info.agent, choices, meter.ErrOverBudget))
 		return nil, false
@@ -285,6 +289,19 @@ func (p *Proxy) reserve(w http.ResponseWriter, r *http.Request, info requestInfo
 	}
 	q.setMaxOutput(info.operation, granted)
 	return res, true
+}
+
+// settle ends a reservation. It runs after the answer was sent — perhaps
+// after the agent hung up and its context was canceled — so it keeps the
+// request's values but not its cancellation.
+func (p *Proxy) settle(reqCtx context.Context, info requestInfo, res *meter.Reservation, actual int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), settleTimeout)
+	defer cancel()
+	if err := p.budget.Settle(ctx, res, actual); err != nil {
+		p.logger.WarnContext(ctx, "could not settle reservation: tokens stay held",
+			slog.String("agent", info.agent), slog.String("team", info.team),
+			slog.String("error", err.Error()))
+	}
 }
 
 // operation names the kind of LLM call from its path. Unknown paths become
@@ -322,9 +339,19 @@ func bearerToken(header string) string {
 }
 
 // reject answers without contacting the provider: 429 if the agent or its team
-// used up its budget, 403 otherwise. The body uses the OpenAI error shape so
+// used up its budget, 503 if the budget state is unavailable, 403 otherwise. The body uses the OpenAI error shape so
 // agent SDKs can show the message.
 func (p *Proxy) reject(w http.ResponseWriter, r *http.Request, info requestInfo, err error) {
+	if errors.Is(err, meter.ErrStoreUnavailable) {
+		// Our counters are down, not the agent's budget: 503, not counted as
+		// blocked. The details (addresses, causes) go only to our log.
+		p.logger.ErrorContext(r.Context(), "budget store unavailable: request refused",
+			slog.String("agent", info.agent), slog.String("team", info.team),
+			slog.String("error", err.Error()))
+		writeError(w, http.StatusServiceUnavailable, "budget_unavailable",
+			"budget state is unavailable, try again later")
+		return
+	}
 	status, code := http.StatusForbidden, "no_budget"
 	if errors.Is(err, meter.ErrOverBudget) {
 		status, code = http.StatusTooManyRequests, "budget_exceeded"

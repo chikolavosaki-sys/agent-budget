@@ -32,7 +32,7 @@ func TestEmptyStateFailsClosed(t *testing.T) {
 	if _, ok := s.Lookup("key-bot"); ok {
 		t.Error("no key may be valid before the first Apply")
 	}
-	if err := allow(s, "bot"); !errors.Is(err, meter.ErrUnknownAgent) {
+	if err := allow(t, s, "bot"); !errors.Is(err, meter.ErrUnknownAgent) {
 		t.Errorf("Allow = %v, want ErrUnknownAgent", err)
 	}
 }
@@ -50,8 +50,8 @@ func TestApply(t *testing.T) {
 		t.Fatalf("Lookup = %+v, %v", a, ok)
 	}
 
-	spend(s, "bot", 50)
-	if err := allow(s, "bot"); !errors.Is(err, meter.ErrOverBudget) {
+	spend(t, s, "bot", 50)
+	if err := allow(t, s, "bot"); !errors.Is(err, meter.ErrOverBudget) {
 		t.Fatalf("bot at its limit: %v", err)
 	}
 
@@ -59,13 +59,13 @@ func TestApply(t *testing.T) {
 	if err := s.Apply(file(80, true)); err != nil {
 		t.Fatal(err)
 	}
-	if err := allow(s, "bot"); err != nil {
+	if err := allow(t, s, "bot"); err != nil {
 		t.Errorf("bot after raising the limit: %v", err)
 	}
 	if _, ok := s.Lookup("key-helper"); !ok {
 		t.Error("helper's key should work after Apply")
 	}
-	if got := s.Snapshot().Agents[0].Used; got != 50 {
+	if got := snap(t, s).Agents[0].Used; got != 50 {
 		t.Errorf("bot used = %d, want 50 (kept across Apply)", got)
 	}
 
@@ -112,16 +112,16 @@ func TestConcurrentApply(t *testing.T) {
 		wg.Go(func() {
 			for range 500 {
 				if a, ok := s.Lookup("key-bot"); ok {
-					if r, err := s.Reserve(a.Name, 0, 1); err == nil {
-						s.Settle(r, 1)
+					if r, err := s.Reserve(t.Context(), a.Name, 0, 1); err == nil {
+						settle(t, s, r, 1)
 					}
 				}
-				_ = s.Snapshot()
+				_ = snap(t, s)
 			}
 		})
 	}
 	wg.Wait()
-	for _, a := range s.Snapshot().Agents {
+	for _, a := range snap(t, s).Agents {
 		if a.Name == "bot" && a.Used != 8*500 {
 			t.Errorf("bot used = %d, want %d", a.Used, 8*500)
 		}
@@ -129,14 +129,35 @@ func TestConcurrentApply(t *testing.T) {
 }
 
 // allow asks "may agent send a request?" with a zero-token reservation.
-func allow(s *State, agent string) error {
-	r, err := s.Reserve(agent, 0, 0)
-	s.Settle(r, 0)
+func allow(t testing.TB, s *State, agent string) error {
+	r, err := s.Reserve(t.Context(), agent, 0, 0)
+	settle(t, s, r, 0)
 	return err
 }
 
 // spend charges tokens to agent the way a finished request does.
-func spend(s *State, agent string, tokens int64) {
-	r, _ := s.Reserve(agent, 0, 0)
-	s.Settle(r, tokens)
+func spend(t testing.TB, s *State, agent string, tokens int64) {
+	r, err := s.Reserve(t.Context(), agent, 0, 0)
+	if err != nil {
+		t.Errorf("reserve: %v", err)
+	}
+	settle(t, s, r, tokens)
+}
+
+// snap and settle report an error as a test failure: the memory store never
+// fails. Safe to use from goroutines.
+func snap(t testing.TB, s *State) meter.Snapshot {
+	t.Helper()
+	snap, err := s.Snapshot(t.Context())
+	if err != nil {
+		t.Errorf("snapshot: %v", err)
+	}
+	return snap
+}
+
+func settle(t testing.TB, s *State, r *meter.Reservation, actual int64) {
+	t.Helper()
+	if err := s.Settle(t.Context(), r, actual); err != nil {
+		t.Errorf("settle: %v", err)
+	}
 }

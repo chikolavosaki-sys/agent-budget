@@ -283,7 +283,7 @@ func TestProxyStreamingIsLiveAndCounted(t *testing.T) {
 	if first+string(rest) != sseStream("\n", true) {
 		t.Errorf("agent got a changed stream:\n%s%s", first, rest)
 	}
-	if got := agentUsed(m, "other"); got != tokensPerCall {
+	if got := agentUsed(t, m, "other"); got != tokensPerCall {
 		t.Errorf("used = %d, want %d", got, tokensPerCall)
 	}
 	log := logs.String()

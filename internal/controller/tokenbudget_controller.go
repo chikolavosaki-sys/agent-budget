@@ -33,7 +33,7 @@ import (
 // Target is what the controller configures. *state.State implements it.
 type Target interface {
 	Apply(agents.File) error
-	Snapshot() meter.Snapshot
+	Snapshot(ctx context.Context) (meter.Snapshot, error)
 }
 
 // DefaultStatusInterval is how often the usage in TokenBudget status is refreshed.
@@ -84,7 +84,11 @@ func (r *TokenBudgetReconciler) Reconcile(ctx context.Context, _ reconcile.Reque
 	}
 
 	// 2. Actual state → status, so `kubectl get tokenbudgets` shows it.
-	snap := r.Target.Snapshot()
+	snap, err := r.Target.Snapshot(ctx)
+	if err != nil {
+		// Keep the old status rather than write wrong numbers; retried with backoff.
+		return reconcile.Result{}, fmt.Errorf("read usage: %w", err)
+	}
 	var errs []error
 	for i := range list.Items {
 		tb := &list.Items[i]

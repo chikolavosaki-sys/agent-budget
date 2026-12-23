@@ -22,6 +22,9 @@ var (
 	ErrNoBudget = errors.New("team has no budget")
 	// ErrOverBudget means the agent or its team has used its whole budget.
 	ErrOverBudget = errors.New("over token budget")
+	// ErrStoreUnavailable means the counters could not be read or changed.
+	// The budget state is unknown, so the request is refused (fail closed).
+	ErrStoreUnavailable = errors.New("budget store unavailable")
 )
 
 // AgentBudget says which team an agent belongs to and, optionally, how many
@@ -120,13 +123,17 @@ func (m *Meter) Update(cfg Config) error {
 // Record charges tokens to the agent and its team directly, without a
 // reservation (requests use Reserve and Settle). Unknown agents and
 // non-positive values are ignored.
-func (m *Meter) Record(agent string, tokens int64) {
+func (m *Meter) Record(ctx context.Context, agent string, tokens int64) error {
 	m.mu.RLock()
 	team, ok := m.agentTeam[agent]
 	m.mu.RUnlock()
-	if ok && tokens > 0 {
-		_ = m.store.Settle(context.TODO(), agent, team, 0, tokens) // TODO(M5 step 1b): ctx and error
+	if !ok || tokens <= 0 {
+		return nil
 	}
+	if err := m.store.Settle(ctx, agent, team, 0, tokens); err != nil {
+		return fmt.Errorf("agent %q: %w: %w", agent, ErrStoreUnavailable, err)
+	}
+	return nil
 }
 
 // Tokens is how many tokens the reservation holds: input estimate + MaxOutput.
@@ -138,8 +145,9 @@ func (r *Reservation) Tokens() int64 { return r.tokens }
 // asked for (0 = no answer, e.g. embeddings). If less is left, the answer is
 // shortened to fit: Reservation.MaxOutput is what it may use. Reserve fails
 // only when nothing is left for this request. Every successful Reserve must
-// be followed by exactly one Settle.
-func (m *Meter) Reserve(agent string, input, maxOutput int64) (*Reservation, error) {
+// be followed by exactly one Settle. Errors wrap ErrUnknownAgent,
+// ErrOverBudget or ErrStoreUnavailable.
+func (m *Meter) Reserve(ctx context.Context, agent string, input, maxOutput int64) (*Reservation, error) {
 	input, maxOutput = max(input, 0), max(maxOutput, 0) // never trust negative numbers
 	m.mu.RLock()
 	team, known := m.agentTeam[agent]
@@ -152,9 +160,9 @@ func (m *Meter) Reserve(agent string, input, maxOutput int64) (*Reservation, err
 		return nil, fmt.Errorf("agent %q: %w", agent, ErrUnknownAgent)
 	}
 
-	res, err := m.store.Reserve(context.TODO(), req) // TODO(M5 step 1b): the request's ctx
+	res, err := m.store.Reserve(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("reserve tokens: %w", err)
+		return nil, fmt.Errorf("agent %q: %w: %w", agent, ErrStoreUnavailable, err)
 	}
 	if !res.OK {
 		return nil, refusal(req, res)
@@ -182,21 +190,28 @@ func refusal(req Request, res Result) error {
 // Settle ends a reservation: it frees the reserved tokens and charges the
 // actual ones to the agent and the team it was reserved for. Call it exactly
 // once per reservation, on every path (use defer); a second call does nothing.
-func (m *Meter) Settle(r *Reservation, actual int64) {
+// A failed Settle is not retried: the store may have applied it already, and
+// doing it twice would charge twice.
+func (m *Meter) Settle(ctx context.Context, r *Reservation, actual int64) error {
 	if r == nil || !r.settled.CompareAndSwap(false, true) {
-		return // nil, or already settled
+		return nil // nil, or already settled
 	}
-	_ = m.store.Settle(context.TODO(), r.agent, r.team, r.tokens, actual) // TODO(M5 step 1b): ctx and error
+	if err := m.store.Settle(ctx, r.agent, r.team, r.tokens, actual); err != nil {
+		return fmt.Errorf("agent %q: settle %d tokens: %w: %w", r.agent, r.tokens, ErrStoreUnavailable, err)
+	}
+	return nil
 }
 
 // Snapshot returns the usage of every team and every agent, sorted by name.
-func (m *Meter) Snapshot() Snapshot {
+func (m *Meter) Snapshot(ctx context.Context) (Snapshot, error) {
 	m.mu.RLock()
 	teamLimit, agentTeam, agentLimit := m.teamLimit, m.agentTeam, m.agentLimit
 	m.mu.RUnlock()
 
-	counts, _ := m.store.Counts(context.TODO(), // TODO(M5 step 1b): ctx and error
-		slices.Collect(maps.Keys(agentTeam)), slices.Collect(maps.Keys(teamLimit)))
+	counts, err := m.store.Counts(ctx, slices.Collect(maps.Keys(agentTeam)), slices.Collect(maps.Keys(teamLimit)))
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
+	}
 	s := Snapshot{
 		Teams:  make([]Usage, 0, len(teamLimit)),
 		Agents: make([]Usage, 0, len(agentTeam)),
@@ -216,7 +231,7 @@ func (m *Meter) Snapshot() Snapshot {
 	byName := func(a, b Usage) int { return cmp.Compare(a.Name, b.Name) }
 	slices.SortFunc(s.Teams, byName)
 	slices.SortFunc(s.Agents, byName)
-	return s
+	return s, nil
 }
 
 func usage(name, team string, used, reserved int64, limit *int64) Usage {

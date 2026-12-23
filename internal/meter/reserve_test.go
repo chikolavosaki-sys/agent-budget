@@ -1,6 +1,7 @@
 package meter
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -40,11 +41,11 @@ func TestReserve(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := testMeter(t)
 			for agent, tokens := range tt.spend {
-				m.Record(agent, tokens)
+				record(t, m, agent, tokens)
 			}
 			var heldTotal int64
 			for agent, tokens := range tt.held {
-				if _, err := m.Reserve(agent, tokens, 0); err != nil {
+				if _, err := m.Reserve(t.Context(), agent, tokens, 0); err != nil {
 					t.Fatalf("setup: reserve %d for %s: %v", tokens, agent, err)
 				}
 				if agent == tt.agent {
@@ -52,12 +53,12 @@ func TestReserve(t *testing.T) {
 				}
 			}
 
-			r, err := m.Reserve(tt.agent, tt.input, tt.maxOutput)
+			r, err := m.Reserve(t.Context(), tt.agent, tt.input, tt.maxOutput)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
 			if err != nil {
-				if got := find(m.Snapshot().Agents, tt.agent).Reserved; got != heldTotal {
+				if got := find(snap(t, m).Agents, tt.agent).Reserved; got != heldTotal {
 					t.Errorf("a refused request must hold nothing: reserved = %d, want %d", got, heldTotal)
 				}
 				return
@@ -66,7 +67,7 @@ func TestReserve(t *testing.T) {
 				t.Errorf("MaxOutput = %d, want %d", r.MaxOutput, tt.wantOut)
 			}
 			want := heldTotal + max(tt.input, 0) + tt.wantOut
-			if got := find(m.Snapshot().Agents, tt.agent).Reserved; got != want {
+			if got := find(snap(t, m).Agents, tt.agent).Reserved; got != want {
 				t.Errorf("reserved = %d, want %d", got, want)
 			}
 		})
@@ -88,14 +89,14 @@ func TestSettle(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := testMeter(t)
-			r, err := m.Reserve("bot", tt.input, tt.output)
+			r, err := m.Reserve(t.Context(), "bot", tt.input, tt.output)
 			if err != nil {
 				t.Fatal(err)
 			}
-			m.Settle(r, tt.actual)
-			m.Settle(r, tt.actual) // a second call must change nothing
+			settle(t, m, r, tt.actual)
+			settle(t, m, r, tt.actual) // a second call must change nothing
 
-			s := m.Snapshot()
+			s := snap(t, m)
 			bot, pay := find(s.Agents, "bot"), find(s.Teams, "pay")
 			if bot.Used != tt.wantUsed || pay.Used != tt.wantUsed {
 				t.Errorf("used: bot %d, team %d, want %d", bot.Used, pay.Used, tt.wantUsed)
@@ -106,18 +107,18 @@ func TestSettle(t *testing.T) {
 		})
 	}
 	m := testMeter(t)
-	m.Settle(nil, 5) // must not panic
+	settle(t, m, nil, 5) // must not panic
 }
 
 // A request that started before a config change is settled against the team
 // it reserved from, and an agent removed meanwhile does not break anything.
 func TestSettleAfterConfigChange(t *testing.T) {
 	m := testMeter(t)
-	moved, err := m.Reserve("free", 5, 5)
+	moved, err := m.Reserve(t.Context(), "free", 5, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	removed, err := m.Reserve("bot", 5, 5)
+	removed, err := m.Reserve(t.Context(), "bot", 5, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,10 +129,10 @@ func TestSettleAfterConfigChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Settle(moved, 10)
-	m.Settle(removed, 7)
+	settle(t, m, moved, 10)
+	settle(t, m, removed, 7)
 
-	s := m.Snapshot()
+	s := snap(t, m)
 	if pay := find(s.Teams, "pay"); pay.Used != 17 || pay.Reserved != 0 {
 		t.Errorf("team pay: used %d reserved %d, want 17 and 0", pay.Used, pay.Reserved)
 	}
@@ -159,7 +160,7 @@ func TestReservationsNeverOvershoot(t *testing.T) {
 				return
 			default:
 			}
-			s := m.Snapshot()
+			s := snap(t, m)
 			if pay := find(s.Teams, "pay"); pay.Used+pay.Reserved > 100 {
 				watcher <- fmtUsage(pay)
 				return
@@ -179,13 +180,13 @@ func TestReservationsNeverOvershoot(t *testing.T) {
 		}
 		wg.Go(func() {
 			for range 5 {
-				r, err := m.Reserve(agent, 3, 20)
+				r, err := m.Reserve(t.Context(), agent, 3, 20)
 				if err != nil {
 					blocked.Add(1)
 					continue
 				}
 				allowed.Add(1)
-				m.Settle(r, 3+r.MaxOutput) // worst case: the whole grant is used
+				settle(t, m, r, 3+r.MaxOutput) // worst case: the whole grant is used
 			}
 		})
 	}
@@ -195,7 +196,7 @@ func TestReservationsNeverOvershoot(t *testing.T) {
 		t.Fatalf("budget overshot while requests were running: %s", over)
 	}
 
-	s := m.Snapshot()
+	s := snap(t, m)
 	pay, bot := find(s.Teams, "pay"), find(s.Agents, "bot")
 	t.Logf("allowed %d, blocked %d; team used %d, bot used %d", allowed.Load(), blocked.Load(), pay.Used, bot.Used)
 	if pay.Used > 100 || bot.Used > 30 {
@@ -213,14 +214,14 @@ func TestReservationsNeverOvershoot(t *testing.T) {
 // The error names the budget that ran out, so its owner knows where to look.
 func TestReserveErrorNamesTheBudget(t *testing.T) {
 	m := testMeter(t)
-	m.Record("free", 90) // team pay: 10 left; bot's own budget: 30 left
-	_, err := m.Reserve("bot", 20, 0)
+	record(t, m, "free", 90) // team pay: 10 left; bot's own budget: 30 left
+	_, err := m.Reserve(t.Context(), "bot", 20, 0)
 	if want := `agent "bot": team "pay" has only 10 tokens left, the prompt needs about 20`; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("err = %v, want it to contain %q", err, want)
 	}
 	m = testMeter(t)
-	m.Record("bot", 25) // bot: 5 left; team: 75 left
-	_, err = m.Reserve("bot", 20, 0)
+	record(t, m, "bot", 25) // bot: 5 left; team: 75 left
+	_, err = m.Reserve(t.Context(), "bot", 20, 0)
 	if want := `agent "bot" has only 5 tokens left, the prompt needs about 20`; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("err = %v, want it to contain %q", err, want)
 	}
@@ -241,7 +242,7 @@ func TestReserveIsOneStep(t *testing.T) {
 		for range 200 {
 			wg.Go(func() {
 				<-start // everyone waits at the same starting line
-				if r, err := m.Reserve("free", 1, 1); err == nil {
+				if r, err := m.Reserve(t.Context(), "free", 1, 1); err == nil {
 					granted.Add(r.Tokens()) // held, never settled during the race
 				}
 			})
@@ -252,4 +253,47 @@ func TestReserveIsOneStep(t *testing.T) {
 			t.Fatalf("granted %d tokens of a 100-token budget, want exactly 100", got)
 		}
 	}
+}
+
+// brokenStore fails every call, like a store whose server is down.
+type brokenStore struct{}
+
+var errDown = errors.New("dial tcp: connection refused")
+
+func (brokenStore) Reserve(context.Context, Request) (Result, error) { return Result{}, errDown }
+func (brokenStore) Settle(context.Context, string, string, int64, int64) error {
+	return errDown
+}
+func (brokenStore) Counts(context.Context, []string, []string) (Counts, error) {
+	return Counts{}, errDown
+}
+
+// When the store fails, the budget state is unknown: every call says so with
+// ErrStoreUnavailable (keeping the cause), and no tokens are granted.
+func TestStoreFailureIsReported(t *testing.T) {
+	m := testMeter(t)
+	r, err := m.Reserve(t.Context(), "bot", 1, 1) // made while the store still worked
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.store = brokenStore{}
+
+	failed := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrStoreUnavailable) || !errors.Is(err, errDown) {
+			t.Errorf("%s: err = %v, want ErrStoreUnavailable wrapping the cause", what, err)
+		}
+	}
+	got, err := m.Reserve(t.Context(), "bot", 1, 1)
+	failed("Reserve", err)
+	if got != nil {
+		t.Errorf("Reserve granted %d tokens from a broken store", got.Tokens())
+	}
+	failed("Settle", m.Settle(t.Context(), r, 2))
+	if err := m.Settle(t.Context(), r, 2); err != nil {
+		t.Errorf("second Settle = %v, want nil: a failed Settle is not retried", err)
+	}
+	_, err = m.Snapshot(t.Context())
+	failed("Snapshot", err)
+	failed("Record", m.Record(t.Context(), "bot", 5))
 }

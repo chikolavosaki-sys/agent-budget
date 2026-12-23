@@ -66,8 +66,22 @@ func bearer(key string) http.Header {
 	return http.Header{"Authorization": {"Bearer " + key}}
 }
 
-func agentUsed(m *meter.Meter, name string) int64 { return usedIn(m.Snapshot().Agents, name) }
-func teamUsed(m *meter.Meter, name string) int64  { return usedIn(m.Snapshot().Teams, name) }
+func agentUsed(t testing.TB, m *meter.Meter, name string) int64 {
+	return usedIn(snapshot(t, m).Agents, name)
+}
+func teamUsed(t testing.TB, m *meter.Meter, name string) int64 {
+	return usedIn(snapshot(t, m).Teams, name)
+}
+
+// snapshot reports an error as a test failure: the memory store never fails.
+func snapshot(t testing.TB, m *meter.Meter) meter.Snapshot {
+	t.Helper()
+	s, err := m.Snapshot(t.Context())
+	if err != nil {
+		t.Errorf("snapshot: %v", err)
+	}
+	return s
+}
 
 func usedIn(us []meter.Usage, name string) int64 {
 	for _, u := range us {
@@ -184,10 +198,10 @@ func TestAgentBudgetBlocks(t *testing.T) {
 	if got := provider.calls.Load(); got != 1 {
 		t.Errorf("provider called %d times, want 1 (blocked call must not reach it)", got)
 	}
-	if got := agentUsed(m, "bot"); got != tokensPerCall {
+	if got := agentUsed(t, m, "bot"); got != tokensPerCall {
 		t.Errorf("bot used = %d, want %d", got, tokensPerCall)
 	}
-	if got := teamUsed(m, "pay"); got != tokensPerCall {
+	if got := teamUsed(t, m, "pay"); got != tokensPerCall {
 		t.Errorf("team pay used = %d, want %d", got, tokensPerCall)
 	}
 	if !strings.Contains(logs.String(), "request blocked") {
@@ -221,7 +235,7 @@ func TestTeamBudgetSharedByAgents(t *testing.T) {
 			t.Errorf("step %d: 429 should name the team, got %s", i+1, body)
 		}
 	}
-	if got := teamUsed(m, "pay"); got != 3*tokensPerCall {
+	if got := teamUsed(t, m, "pay"); got != 3*tokensPerCall {
 		t.Errorf("team pay used = %d, want %d", got, 3*tokensPerCall)
 	}
 }
@@ -232,7 +246,7 @@ func TestBudgetNotChargedOnUpstreamError(t *testing.T) {
 	proxyURL, _ := newTestProxyWithOptions(t, provider.ServeHTTP, opts)
 
 	postChat(t, proxyURL, bearer(keyBot))
-	if got := agentUsed(m, "bot"); got != 0 {
+	if got := agentUsed(t, m, "bot"); got != 0 {
 		t.Errorf("used = %d, want 0 for a failed call", got)
 	}
 }
@@ -277,10 +291,10 @@ func TestConcurrentRequestsCountedExactly(t *testing.T) {
 	wg.Wait()
 
 	want := int64(workers * requests * tokensPerCall)
-	if got := agentUsed(m, "other"); got != want {
+	if got := agentUsed(t, m, "other"); got != want {
 		t.Errorf("agent used = %d, want %d (lost updates!)", got, want)
 	}
-	if got := teamUsed(m, "search"); got != want {
+	if got := teamUsed(t, m, "search"); got != want {
 		t.Errorf("team used = %d, want %d (lost updates!)", got, want)
 	}
 }

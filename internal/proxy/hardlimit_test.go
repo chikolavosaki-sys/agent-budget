@@ -62,7 +62,7 @@ func waitSettled(t *testing.T, m *meter.Meter) meter.Snapshot {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		s := m.Snapshot()
+		s := snapshot(t, m)
 		held := int64(0)
 		for _, u := range append(s.Teams, s.Agents...) {
 			held += u.Reserved

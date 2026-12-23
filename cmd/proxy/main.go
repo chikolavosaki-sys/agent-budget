@@ -19,6 +19,15 @@
 //	AGENTS_FILE       JSON file with teams, agents and key hashes
 //	                  (empty, and no BUDGET_SOURCE = watch-only: no keys checked,
 //	                  nothing blocked)
+//	BUDGET_STORE      "memory" (default): counters live in this process, lost
+//	                  on restart; "valkey": counters live in Valkey, shared by
+//	                  every proxy replica and kept across restarts
+//	VALKEY_ADDR       Valkey host:port (needed with BUDGET_STORE=valkey); one
+//	                  Valkey server, not a cluster
+//	VALKEY_PASSWORD   Valkey password (optional; never logged)
+//	RESERVATION_TTL   how long a reservation is held if it is never settled
+//	                  (its proxy died); then it is charged in full
+//	                  (default 15m)
 //	LOG_FORMAT        "text" or "json"       (default "text")
 //	DEFAULT_MAX_TOKENS answer cap reserved for requests that set none
 //	                  (default 4096); like every cap, it is shortened to
@@ -118,6 +127,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	storeCfg, err := parseStoreConfig(os.Getenv, md)
+	if err != nil {
+		return err
+	}
+	counter, closeStore, err := newMeter(storeCfg)
+	if err != nil {
+		return err
+	}
+	defer closeStore() // registered first, so it runs last: after every request has settled
+	logger.Info("budget store", slog.String("kind", storeCfg.kind),
+		slog.String("addr", storeCfg.addr), slog.Duration("reservation_ttl", storeCfg.holdTTL))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -167,7 +187,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		live := state.New()
+		live := state.NewWithMeter(counter)
 		if err := live.Apply(f); err != nil {
 			return fmt.Errorf("agents file %s: %w", path, err)
 		}
@@ -180,7 +200,7 @@ func run() error {
 	case modeKubernetes:
 		// Starts empty: every key gets 401 (fail closed) and /readyz says 503
 		// until the controller has applied the TokenBudgets once.
-		live := state.New()
+		live := state.NewWithMeter(counter)
 		if mgr, err = newKubernetesManager(logger, live); err != nil {
 			return err
 		}
@@ -208,6 +228,13 @@ func run() error {
 	// ctx is cancelled when you press Ctrl+C (SIGINT) or Kubernetes stops the pod (SIGTERM).
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Charge reservations whose proxy died (see RESERVATION_TTL).
+	sweeperDone := make(chan struct{})
+	go func() {
+		defer close(sweeperDone)
+		runSweeper(ctx, counter, sweepEvery, logger)
+	}()
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -255,6 +282,7 @@ func run() error {
 			runErr = errors.Join(runErr, fmt.Errorf("controller: %w", err))
 		}
 	}
+	<-sweeperDone // ctx is cancelled, so it stops; then closeStore may run
 	// Send the spans still waiting in the queue. If the collector is down we
 	// give up after 5 s: losing a few traces must not block the shutdown.
 	tracingCtx, cancelTracing := context.WithTimeout(context.Background(), 5*time.Second)

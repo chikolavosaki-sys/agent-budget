@@ -25,7 +25,11 @@ type State struct {
 	applyMu sync.Mutex // one Apply at a time
 }
 
-// New returns an empty State.
+// NewWithMeter returns an empty State that counts with m (for example a
+// meter backed by Valkey). Until the first Apply every key is unknown.
+func NewWithMeter(m *meter.Meter) *State { return &State{meter: m} }
+
+// New returns an empty State that counts in memory.
 func New() *State {
 	// An empty config has no agents whose team could be missing, so it can
 	// never be rejected.

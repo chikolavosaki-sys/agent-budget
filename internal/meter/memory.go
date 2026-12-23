@@ -22,6 +22,10 @@ type hold struct {
 	expires     time.Time
 }
 
+// NewMemoryStore returns a Store that keeps the counters in this process's
+// memory: lost on restart, not shared between proxies.
+func NewMemoryStore() Store { return newMemoryStore() }
+
 func newMemoryStore() *memoryStore {
 	return &memoryStore{agents: map[string]Count{}, teams: map[string]Count{}, holds: map[string]hold{}}
 }

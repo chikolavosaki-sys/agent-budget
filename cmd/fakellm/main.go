@@ -53,7 +53,19 @@ func main() {
 	}
 }
 
+// maxFakeDelay caps X-Fake-Delay, so a demo request cannot hang for ever.
+const maxFakeDelay = time.Minute
+
 func handleChat(w http.ResponseWriter, r *http.Request) {
+	// X-Fake-Delay (for example "20s") makes this answer slow, to test the
+	// timeouts of everything in front of us (proxy, gateway). Demo only.
+	if d, err := time.ParseDuration(r.Header.Get("X-Fake-Delay")); err == nil && d > 0 {
+		select {
+		case <-time.After(min(d, maxFakeDelay)):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	var req chatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":{"message":"invalid JSON"}}`, http.StatusBadRequest)

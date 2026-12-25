@@ -76,7 +76,7 @@ The agents file holds only hashes, so reading it does not reveal any key. And be
 
 ### 3b. Read the body
 
-`readRequest` reads the whole request body (max 32 MiB, else `413`) and `parseRequest` (`internal/proxy/request.go`) looks inside:
+`readRequest` reads the whole request body (max 32 MiB, else `413`; within 60 s, else `408`) and `parseRequest` (`internal/proxy/request.go`) looks inside:
 
 - If the body is a JSON object, it is **re-encoded**, so the provider receives exactly what we inspected. (Example attack it stops: `{"stream":false,"stream":true}` — if we read the last key but the provider read the first, a stream could slip through uncounted. This class of bug is called a *parser differential*.)
 - If `"stream": true`, it sets `stream_options.include_usage = true`. Without this, the provider sends **no** usage in a stream and we could not count it.
@@ -478,6 +478,7 @@ All three keep data only in memory or `emptyDir`: fine for a demo, lost on resta
 | Prompt alone does not fit, or nothing is left | `429` `budget_exceeded` naming the agent or team budget | `WARN request blocked` |
 | `n` / `best_of` above 128, or a cap that is not a whole number | `400` | — |
 | Request body > 32 MiB | `413` | — |
+| Request body not received within 60 s (a slow or stuck client) | `408` | — |
 | `stream_options` is not an object | `400` | — |
 | Missing or unknown virtual key | `401` `invalid_api_key` | `WARN request rejected` (key not logged) |
 | Agents file is broken | proxy does not start | every problem listed at once |
@@ -519,6 +520,7 @@ flowchart LR
 | `TestProxyStreamingIsLiveAndCounted` | provider got `include_usage`; first chunk reaches the agent **before** the provider sends the rest; tokens charged |
 | `TestProxyStreamingCannotBypassBudget` | 200, then 429 with streams only |
 | `TestProxyRejectsBadRequests` | 400 and 413; provider never called |
+| `TestSlowRequestBodyTimesOut`, `TestLongCallOutlivesBodyReadTimeout`, `TestNewHTTPServerLimitsSlowAndIdleClients` | a body that stops arriving gets `408` and the provider is never called; an LLM call longer than the body limit still works; the server closes slow-header and idle connections but never cuts off a long answer |
 | `TestPrepareRequest` (table), `TestInputEstimate` | include_usage added, other options kept, duplicate keys, non-JSON untouched; prompt estimate from text only |
 | `TestUsageStreamReader` (table) | one-byte reads, CRLF, no usage, 1 MiB+ line, no trailing newline; `onDone` exactly once |
 | `TestProxyUpstreamDown` | 502 returned, no secrets logged |

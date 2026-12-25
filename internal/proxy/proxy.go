@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +56,11 @@ type Budget interface {
 // DefaultMaxTokens is the answer size reserved when a request sets no cap.
 const DefaultMaxTokens = 4096
 
+// DefaultBodyReadTimeout is how long a client may take to send its request
+// body. Without it, a client that sends a byte now and then (slowloris)
+// would hold a request open forever.
+const DefaultBodyReadTimeout = 60 * time.Second
+
 // settleTimeout bounds how long ending a reservation may take.
 const settleTimeout = 5 * time.Second
 
@@ -84,6 +90,9 @@ type Options struct {
 	// DefaultMaxTokens caps the answer of requests that set no cap of their
 	// own (0 = DefaultMaxTokens). It is also shortened to fit the budget.
 	DefaultMaxTokens int64
+	// BodyReadTimeout limits how long reading the request body may take
+	// (0 = DefaultBodyReadTimeout). It does not limit the LLM call.
+	BodyReadTimeout time.Duration
 }
 
 // Proxy sits between an agent and an LLM provider. It finds out which agent is
@@ -98,6 +107,7 @@ type Proxy struct {
 	telemetry   Telemetry
 	tracer      trace.Tracer
 	defaultMax  int64
+	bodyTimeout time.Duration
 }
 
 // New returns a Proxy that sends all requests to upstream
@@ -116,6 +126,9 @@ func New(upstream *url.URL, opts Options) (*Proxy, error) {
 	if opts.DefaultMaxTokens <= 0 {
 		opts.DefaultMaxTokens = DefaultMaxTokens
 	}
+	if opts.BodyReadTimeout <= 0 {
+		opts.BodyReadTimeout = DefaultBodyReadTimeout
+	}
 	p := &Proxy{
 		logger:      opts.Logger,
 		agents:      opts.Agents,
@@ -124,6 +137,7 @@ func New(upstream *url.URL, opts Options) (*Proxy, error) {
 		telemetry:   opts.Telemetry,
 		tracer:      opts.Tracer,
 		defaultMax:  opts.DefaultMaxTokens,
+		bodyTimeout: opts.BodyReadTimeout,
 	}
 	p.rp = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
@@ -239,8 +253,22 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // readRequest reads and parses the request body. It returns ok=false after
 // writing an error response.
 func (p *Proxy) readRequest(w http.ResponseWriter, r *http.Request) (*llmRequest, bool) {
+	// The deadline covers reading the body only and is removed right after,
+	// so it never limits the LLM call (net/http also clears it once the body
+	// is read to the end; we do not rely on that). Some ResponseWriters
+	// cannot set deadlines; then the body has none.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(p.bodyTimeout))
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
+	// Close before removing the deadline: Close reads and drops what is left
+	// of an unfinished body, which must not wait forever either.
 	_ = r.Body.Close()
+	_ = rc.SetReadDeadline(time.Time{})
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		writeError(w, http.StatusRequestTimeout, "request_timeout",
+			fmt.Sprintf("request body not received within %s", p.bodyTimeout))
+		return nil, false
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "could not read request body")
 		return nil, false

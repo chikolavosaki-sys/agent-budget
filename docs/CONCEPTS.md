@@ -171,6 +171,9 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 **NetworkPolicy** — A firewall rule for pods: which pods may open a connection to which. Ours lets only proxy pods (same namespace) reach Valkey's port; packets from any other pod are dropped. Kubernetes only stores the rule — the network plugin enforces it (kind's kindnet does; some plugins do not). It trusts labels, so anyone who may create pods in the namespace could copy the proxy's label: that is why Valkey also has a password (*defense in depth*). `hack/check-netpol.sh` checks it with throwaway pods.
 *Analogy:* a guard at the store-room door who lets in only canteen staff — and the store room still has its own lock.
 
+**Slowloris and timeouts** — A cheap attack: open many connections and send each request very slowly, a byte now and then, so the server keeps a worker waiting on every one. The proxy limits each stage: headers must arrive within 10 s, the body within 60 s (else `408`), and an idle kept-alive connection is closed after 2 minutes. It sets no limit on the answer, because a real LLM answer can take minutes.
+*Analogy:* a shop counter where one customer counts out coins one at a time while the queue waits — so the shop sets a time to pay, not a time to cook.
+
 **Pod Security Admission** — A gatekeeper built into Kubernetes. A label on the namespace (`pod-security.kubernetes.io/enforce: restricted`) makes Kubernetes refuse, before it starts, any pod there that could run as root, gain privileges or add Linux capabilities. All our pods already follow these rules (non-root user, `seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`, `capabilities: drop ALL`); the label makes sure a future change cannot quietly break them. `hack/check-podsecurity.sh` checks it.
 *Analogy:* phones are collected at the exam-hall door — easier than catching someone using one inside.
 

@@ -428,6 +428,7 @@ LOG_FORMAT=json UPSTREAM_URL=http://localhost:9090 ./bin/proxy
 | Every request gets `401 invalid_api_key` | Send `Authorization: Bearer ab-…`, and check that `key_sha256` in the agents file is the hash of that exact key. |
 | The provider answers `401` | `UPSTREAM_API_KEY` is missing or wrong (the agent's virtual key is never sent to the provider). |
 | `413 request_too_large` | Request body over 32 MiB. |
+| `408 request_timeout` | The request body did not arrive within 60 s. |
 | `400 invalid_request` about `stream_options` | `stream_options` must be a JSON object, e.g. `{"include_usage":true}`. |
 | Provider rejects `stream_options` | Some older OpenAI-compatible servers do not know this field. Use a newer version, or don't stream. |
 | `GET /budgets` returns 404 `watch-only mode` | `AGENTS_FILE` is empty — there are no budgets to show. |

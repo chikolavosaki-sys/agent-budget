@@ -161,3 +161,16 @@ func TestClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestNewHTTPServerLimitsSlowAndIdleClients(t *testing.T) {
+	srv := newHTTPServer(":0", http.NotFoundHandler())
+	if srv.ReadHeaderTimeout <= 0 {
+		t.Error("no ReadHeaderTimeout: a client sending headers slowly holds a connection forever")
+	}
+	if srv.IdleTimeout <= 0 {
+		t.Error("no IdleTimeout: idle kept-alive connections are never closed")
+	}
+	if srv.WriteTimeout != 0 || srv.ReadTimeout != 0 {
+		t.Errorf("WriteTimeout %s / ReadTimeout %s would cut off long LLM answers", srv.WriteTimeout, srv.ReadTimeout)
+	}
+}

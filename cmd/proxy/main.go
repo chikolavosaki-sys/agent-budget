@@ -218,12 +218,7 @@ func run() error {
 	}
 	mux.Handle("/", p)
 
-	srv := &http.Server{
-		Addr:              listenAddr,
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-		// No WriteTimeout: LLM answers can legitimately take minutes.
-	}
+	srv := newHTTPServer(listenAddr, mux)
 
 	// ctx is cancelled when you press Ctrl+C (SIGINT) or Kubernetes stops the pod (SIGTERM).
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -356,4 +351,18 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// newHTTPServer returns the proxy's HTTP server. Slow or idle clients cannot
+// hold a connection forever: headers must arrive within 10 s (the body has
+// its own limit, proxy.DefaultBodyReadTimeout) and a kept-alive connection
+// with no request is closed after 2 minutes. There is no WriteTimeout: LLM
+// answers can legitimately take minutes.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
 }

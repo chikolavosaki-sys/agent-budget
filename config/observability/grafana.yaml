@@ -3,9 +3,10 @@
 # The data source and the dashboard are loaded from files at start
 # ("provisioning"), so nothing has to be clicked together.
 #
-# Local demo only: anyone who can reach it may view (read-only, no login).
-# The admin login is Grafana's default admin/admin; Grafana asks you to change
-# it at the first login. Do not expose this Service outside the cluster.
+# Login required: no anonymous access. The only user is "admin"; its
+# password comes from the Secret grafana-admin (`make kind-secrets` creates
+# a random one in kind; elsewhere create your own). Grafana's database is an
+# emptyDir, so the password from the Secret applies again after every restart.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,9 +34,16 @@ spec:
           image: grafana/grafana:13.4.0
           env:
             - name: GF_AUTH_ANONYMOUS_ENABLED
-              value: "true"
-            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
-              value: Viewer
+              value: "false"
+            - name: GF_SECURITY_ADMIN_USER
+              value: admin
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: password
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
             - name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH
               value: /etc/grafana/dashboards/agent-budget.json
             # No phoning home: no usage reports, no update or news checks.

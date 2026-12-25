@@ -177,9 +177,10 @@ Three security checks (they only ask, dry-run or start throwaway pods; nothing e
 hack/check-rbac.sh         # the proxy may do what it needs and nothing more
 hack/check-netpol.sh       # only proxy pods can reach Valkey
 hack/check-podsecurity.sh  # pods that could run as root are refused in agent-budget
+hack/check-grafana.sh      # Grafana needs a login; admin/admin is refused (needs make demo-observe)
 ```
 
-`make e2e` runs `make build demo` and then these checks and `hack/prove-m5.sh`, always on the kind cluster (about 3–4 minutes once the cluster exists). CI runs it on every push to `main` and every pull request.
+`make e2e` runs `make build` and `make demo` with observability, and then these checks and `hack/prove-m5.sh`, always on the kind cluster (about 3–4 minutes once the cluster exists). CI runs it on every push to `main` and every pull request.
 
 Which pod writes the TokenBudget status (the *leader*):
 
@@ -235,7 +236,9 @@ curl -s localhost:8080/v1/chat/completions \
 
 The third is blocked (`429`). Now look:
 
-- **Grafana** (http://localhost:3000) opens on the dashboard: tokens by team, tokens by agent, requests blocked (`429`) by agent, and two graphs (tokens per minute by agent, blocked requests per minute by team). It refreshes every 10 s. You can view without logging in; the admin login is Grafana's default `admin` / `admin`.
+- **Grafana** (http://localhost:3000) opens on the dashboard: tokens by team, tokens by agent, requests blocked (`429`) by agent, and two graphs (tokens per minute by agent, blocked requests per minute by team). It refreshes every 10 s. Log in as `admin`; the password is random, made by `make kind-secrets`, and shown by
+  `./bin/kubectl --context kind-agent-budget -n agent-budget get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d; echo`
+  There is no anonymous access.
 - **Jaeger** (http://localhost:16686): pick service **agent-budget-proxy** → *Find Traces*. Each call is one span named `chat` with `gen_ai.agent.name`, `agentbudget.team`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`. Calls refused with `401` or `429` have no span: the LLM was never called.
 - **Raw metrics**: `curl -s localhost:8080/metrics | grep gen_ai`.
 

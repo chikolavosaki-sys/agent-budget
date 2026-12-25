@@ -285,7 +285,7 @@ Details: [ROADMAP.md](ROADMAP.md).
 - A call that runs longer than `RESERVATION_TTL` (15 min) is charged its whole reservation.
 - Changing the agents file needs a **proxy restart**; `TokenBudget` edits on Kubernetes are live.
 - `GET /budgets` and `GET /metrics` have **no login** — anyone who can reach the proxy can see names and spend (no keys or prompts). Login comes with M6.
-- The observability setup is a **demo**: Prometheus and Jaeger keep data only until their pod restarts, the token graphs count since each proxy pod started (the budget numbers in Valkey do not reset), and Grafana uses its default admin login. Traces are viewed in Jaeger's own UI: Jaeger 2.21+ dropped the API that Grafana's Jaeger plugin uses.
+- The observability setup is a **demo**: Prometheus and Jaeger keep data only until their pod restarts, the token graphs count since each proxy pod started (the budget numbers in Valkey do not reset), and Grafana has a single `admin` user (random password in a Secret, no anonymous access). Traces are viewed in Jaeger's own UI: Jaeger 2.21+ dropped the API that Grafana's Jaeger plugin uses.
 - Only the **OpenAI-compatible** response format is understood.
 
 ## 📚 Documentation

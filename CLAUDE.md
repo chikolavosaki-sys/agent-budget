@@ -46,6 +46,7 @@ Keep these Makefile targets working:
 - `make build` — build all binaries
 - `make test` — unit tests with the race detector (`go test -race ./...`)
 - `make test-valkey` — the meter tests again, against a real Valkey in Docker
+- `make vulncheck` — govulncheck: known vulnerabilities in code we call (also in CI)
 - `make lint` — `golangci-lint run` (needs golangci-lint ≥ 2.15 with Go 1.27; override with `GOLANGCI_LINT=path`)
 - `make generate manifests` — regenerate CRD code and YAML after changing `api/`
 - `make kind-up` / `make kind-down` — local cluster

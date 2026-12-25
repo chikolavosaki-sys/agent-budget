@@ -44,6 +44,10 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+      - name: Known vulnerabilities (govulncheck)
+        # Fails when a known vulnerability (Go vulnerability database) is in
+        # code we really call, including the Go standard library.
+        run: make vulncheck
 
   e2e:
     # Checks that need a real cluster: RBAC, NetworkPolicy and the M5 proof,

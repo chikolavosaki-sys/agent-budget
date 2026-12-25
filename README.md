@@ -248,6 +248,7 @@ make test       # unit + controller tests with the Go race detector
 make test-valkey # the meter tests again, against a real Valkey in Docker
 make cover      # test coverage report
 make lint       # golangci-lint
+make vulncheck  # known vulnerabilities in code we really call (govulncheck)
 make demo       # everything on a local kind cluster (needs Docker)
 make demo-observe  # the same + Prometheus, Jaeger, Grafana
 make e2e       # make demo + RBAC, NetworkPolicy, Pod Security and two-replica checks (also in CI)

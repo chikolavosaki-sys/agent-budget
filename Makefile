@@ -23,16 +23,18 @@ KUBECTL_VERSION          ?= v1.37.2
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 SETUP_ENVTEST_VERSION    ?= release-0.25
 ENVTEST_K8S_VERSION      ?= 1.37.x
+GOVULNCHECK_VERSION      ?= v1.11.0
 
 KIND           := $(LOCALBIN)/kind
 KUBECTL        := $(LOCALBIN)/kubectl
 CONTROLLER_GEN := $(LOCALBIN)/controller-gen
 SETUP_ENVTEST  := $(LOCALBIN)/setup-envtest
+GOVULNCHECK    := $(LOCALBIN)/govulncheck
 
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
 	docker-build kind-up kind-down kind-load kind-secrets kind-deploy kind-undeploy demo \
-	demo-observe kind-ports valkey-up valkey-down test-valkey e2e
+	demo-observe kind-ports valkey-up valkey-down test-valkey e2e vulncheck
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -64,6 +66,9 @@ test-valkey: ## Run the meter tests against a real Valkey: valkey-up, tests, val
 
 lint: ## Run golangci-lint
 	$(GOLANGCI_LINT) run
+
+vulncheck: $(GOVULNCHECK) ## Report known vulnerabilities (Go vulnerability database) that our code really reaches
+	$(GOVULNCHECK) ./...
 
 fmt: ## Format all Go code
 	gofmt -w .
@@ -146,13 +151,16 @@ kind-ports: $(KUBECTL) ## Open proxy :8080, Grafana :3000, Jaeger :16686, Promet
 
 ## ---- Tools (installed into bin/, never system-wide) ----
 
-tools: $(KIND) $(KUBECTL) $(CONTROLLER_GEN) $(SETUP_ENVTEST) ## Install all dev tools into bin/
+tools: $(KIND) $(KUBECTL) $(CONTROLLER_GEN) $(SETUP_ENVTEST) $(GOVULNCHECK) ## Install all dev tools into bin/
 
 $(KIND):
 	GOBIN=$(LOCALBIN) go install sigs.k8s.io/kind@$(KIND_VERSION)
 
 $(CONTROLLER_GEN):
 	GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_TOOLS_VERSION)
+
+$(GOVULNCHECK):
+	GOBIN=$(LOCALBIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 $(SETUP_ENVTEST):
 	GOBIN=$(LOCALBIN) go install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(SETUP_ENVTEST_VERSION)

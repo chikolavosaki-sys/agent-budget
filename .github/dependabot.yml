@@ -1,0 +1,19 @@
+# Dependabot opens pull requests that update our dependencies. Once a month,
+# one grouped pull request per kind, so updates do not pile up as noise.
+# CI (lint, tests, govulncheck, e2e on kind) checks each one before merging.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      go-modules:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ["*"]

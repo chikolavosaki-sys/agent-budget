@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/chikolavosaki-sys/agent-budget/actions/workflows/ci.yml/badge.svg)](https://github.com/chikolavosaki-sys/agent-budget/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
-![Milestone](https://img.shields.io/badge/milestone-M4%20See%20it-blueviolet)
+![Milestone](https://img.shields.io/badge/milestone-M6%20Deploy%20(on%20kind)-blueviolet)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Docs](#-documentation) · [Roadmap](#-roadmap)
@@ -24,7 +24,7 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 
 > Think of it like the **canteen counter**: you don't walk into the kitchen; you order at the counter. The counter person passes your order on, brings the food back, and writes in a register who ate what. agent-budget is that counter for LLM calls.
 
-## ✨ What works today (M0 – M4)
+## ✨ What works today (M0 – M5, M6 on kind)
 
 - ✅ Forwards any **OpenAI-compatible** request (`/v1/chat/completions`) to a provider — OpenAI, Ollama, or anything that speaks the same API
 - ✅ Reads `usage.prompt_tokens` / `usage.completion_tokens` from each response and logs them
@@ -46,7 +46,10 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 - ✅ **One trace per LLM call** in Jaeger (OpenTelemetry): agent, team, model, tokens, duration — the span stays open until the last streamed word
 - ✅ **Grafana dashboard** "token spend" on kind with `make demo-observe`: tokens by team and by agent, spend rate, blocked requests
 - ✅ **A front door for the internet** (`make demo-edge`): HTTPS with certificates from cert-manager, a **GitHub login** (oauth2-proxy) in front of `/budgets`, `/metrics` and Grafana, a rate limit on the API, and timeouts long enough for slow LLM answers — on [Envoy Gateway](https://gateway.envoyproxy.io) (Gateway API)
+- ✅ **Hardened for the internet**: least-privilege RBAC, only proxy pods can reach Valkey (NetworkPolicy), the namespace refuses pods that could run as root (Pod Security `restricted`), Grafana needs a login, and slow or idle clients are cut off (`408`, idle timeout)
+- ✅ **Supply chain**: `govulncheck` in CI, Dependabot, GitHub secret scanning with push protection; the image is built and pushed to `ghcr.io` only after every check passed
 - ✅ Thread-safe counters (mutex), proven with Go's race detector and a concurrency test
+- ✅ **Tested on every push**: 87 Go tests (race detector, envtest, a real Valkey) and 37 end-to-end checks on a kind cluster in GitHub Actions
 - ✅ Ships with **`fakellm`**, a fake LLM server, so you can demo everything with no API key and no GPU
 
 ```text
@@ -137,16 +140,26 @@ More options: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ```mermaid
 flowchart LR
-    A["🤖 AI agent"] -- "POST /v1/chat/completions" --> P
-    subgraph P["agent-budget proxy :8080"]
-        direction TB
-        F["Forward<br/>(ReverseProxy)"] --> U["Read usage<br/>(ModifyResponse)"]
-        U --> L["Log tokens<br/>(slog)"]
+    subgraph K["Kubernetes"]
+        P["🛡️ agent-budget proxy<br/>2 replicas<br/>key → agent → reserve → forward → settle"]
+        V[("🧮 Valkey<br/>shared counters<br/>Lua scripts")]
+        C["⚙️ controller<br/>TokenBudget CRD"]
     end
-    P -- "same request" --> LLM["🧠 LLM provider<br/>OpenAI / Ollama / fakellm"]
-    LLM -- "answer + usage" --> P
-    P -- "same answer" --> A
+    A["🤖 AI agent<br/>(virtual key)"] -- "HTTPS /v1/…" --> E
+    H["🧑 person<br/>(browser)"] -- "HTTPS /budgets, /grafana/" --> E
+    E["🚪 Envoy Gateway<br/>TLS · rate limit · timeouts"]
+    E -- "/v1" --> P
+    E -- "console" --> O["🔑 oauth2-proxy<br/>GitHub login"]
+    O --> P
+    O --> G["📊 Grafana"]
+    P <-->|"one atomic call per request"| V
+    C -. "live limits" .-> P
+    P -- "request, answer capped to what is left" --> LLM["🧠 LLM provider<br/>OpenAI-compatible"]
+    P -. "metrics + traces" .-> T["📈 Prometheus · Jaeger"]
+    T -.-> G
 ```
+
+Envoy and oauth2-proxy are the front door (`config/edge`, M6); without them, agents talk to the proxy directly.
 
 The life of one request:
 
@@ -216,7 +229,9 @@ agent-budget/
 │   ├── proxy/        # the proxy program (main.go, kubernetes.go, store.go)
 │   └── fakellm/      # fake OpenAI-compatible LLM for demos
 ├── config/           # Kubernetes YAML: CRD, RBAC, proxy, Valkey, fakellm, samples
-│   └── observability/ # + Prometheus, Jaeger, Grafana and its dashboard
+│   ├── observability/ # + Prometheus, Jaeger, Grafana and its dashboard
+│   ├── edge/         # + front door: Envoy Gateway, cert-manager, oauth2-proxy, rate limit
+│   └── cloud/        # edge, changed for an AKS cluster (Let's Encrypt, ghcr image, real model)
 ├── examples/
 │   └── agents.json   # demo teams, agents and key hashes
 ├── internal/
@@ -239,7 +254,8 @@ agent-budget/
 │   ├── telemetry/          # OpenTelemetry metrics (/metrics) and traces (OTLP)
 │   └── controller/         # TokenBudgets → live config, usage → status
 ├── docs/             # architecture, getting started, concepts, decisions
-├── hack/             # dev scripts on kind: prove-m5.sh (two replicas), check-rbac.sh, check-netpol.sh, check-podsecurity.sh
+├── hack/             # e2e scripts on kind: prove-m5.sh (two replicas), check-rbac.sh, check-netpol.sh,
+│                     #   check-podsecurity.sh, check-grafana.sh, check-edge.sh (front door)
 ├── Dockerfile        # image with proxy + fakellm
 ├── Makefile          # build / test / lint / run / demo
 └── ROADMAP.md
@@ -257,7 +273,8 @@ make lint       # golangci-lint
 make vulncheck  # known vulnerabilities in code we really call (govulncheck)
 make demo       # everything on a local kind cluster (needs Docker)
 make demo-observe  # the same + Prometheus, Jaeger, Grafana
-make e2e       # make demo + RBAC, NetworkPolicy, Pod Security and two-replica checks (also in CI)
+make demo-edge  # the same + HTTPS, GitHub login, rate limit (needs Helm)
+make e2e       # make demo-edge + 37 checks: RBAC, NetworkPolicy, Pod Security, Grafana, front door, two replicas (also in CI)
 make kind-ports # open proxy, Grafana, Jaeger and Prometheus on localhost
 make kind-down  # delete that cluster
 ```
@@ -275,7 +292,7 @@ Tests use `httptest` to start a **fake provider** inside the test, so they need 
 | ✅ | **M4 — See it** | OpenTelemetry traces + Prometheus metrics + a Grafana dashboard |
 | ✅ | **IDEA-2 — Hard limit** | Reserve tokens before a call, so parallel requests cannot overshoot |
 | ✅ | **M5 — Survive restarts** | Counters in Valkey, two proxy replicas, leader election, reservations that expire |
-| ⬜ | **M6 — Deploy** | Running on the internet: cloud cluster, domain, HTTPS, login, a real model |
+| 🟡 | **M6 — Deploy** | Running on the internet: cloud cluster, HTTPS, login, a real model. *Done on kind: hardening, image on ghcr.io, front door (`make demo-edge`). Next: the cloud cluster* |
 | ⬜ | **M7 — kagent** | Real Kubernetes AI agents running through the proxy |
 
 Details: [ROADMAP.md](ROADMAP.md).

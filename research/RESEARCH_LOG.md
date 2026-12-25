@@ -12,6 +12,12 @@ Format:
 - Spike proposed: <one line> (accepted / not yet / rejected)
 ```
 
+## 2026-12-25 — The front door for M6: Envoy Gateway, cert-manager, oauth2-proxy
+- Read: Envoy Gateway v1.10 docs (quickstart, TLS with cert-manager, local rate limit, HTTP timeouts — https://gateway.envoyproxy.io/docs/tasks/traffic/http-timeouts/); https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/; the cert-manager v1.21.4 Helm chart values (`helm show values`); oauth2-proxy source `providers/github.go` (user restriction); search-result summaries of https://cert-manager.io/docs/configuration/acme/http01/ and https://learn.microsoft.com/azure/aks/static-ip (pages not opened).
+- Core mechanism (plain words): Gateway API splits "the entrance" (Gateway: ports, certificates) from "the routing rules" (HTTPRoute: path → Service); a controller (Envoy Gateway) turns them into a running Envoy. cert-manager watches Gateway listeners and fills their certificate Secret, proving the hostname to Let's Encrypt through a temporary route on port 80. oauth2-proxy sends a browser to GitHub and lets back only listed users. Envoy's defaults matter: 15 s request timeout, and a rate limit that counts per pod.
+- Ideas added: none (all of it went into D-012 and `config/edge`, `config/cloud`).
+- Spike proposed: none — built directly as part of M6.
+
 ## 2026-12-09 — Curvine (CNCF Sandbox)
 - Read: https://github.com/CurvineIO/curvine (README); https://curvineio.github.io/
 - Core mechanism (plain words): a POSIX file system (FUSE, S3 gateway, CSI) on top of object storage, with a memory/SSD/HDD cache and a Raft-replicated metadata master. Built for AI training data, model distribution and per-agent file workspaces.

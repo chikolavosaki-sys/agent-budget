@@ -2,6 +2,7 @@
 
 ## Next
 
+- [ ] **Next step:** after the Azure for Students verification — create a small AKS cluster on the student credit (one or two small nodes), install Envoy Gateway and cert-manager, fill in every `change-me` in `config/cloud`, create the Secrets and a GitHub OAuth app, `kubectl apply -k config/cloud`, then prove HTTPS, the GitHub login and a real model end to end. Check first what happens to the cluster and the public IP when the credit runs out.
 - [x] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget (hard limit). *(done 2026-12-19 — answers shortened to what is left, `DEFAULT_MAX_TOKENS`, `reserved` in `/budgets`; see D-010)*
 - [x] M5 — durable counters and two replicas. *(done 2026-12-23 — see the milestone below)*
 - [ ] M6 — deploy: a free cloud Kubernetes cluster (GitHub Student Developer Pack), a domain with HTTPS, a login in front of `/budgets`, `/metrics` and the dashboards, a real model; check zero downtime during a rolling update there. *(on kind so far, 2026-12-25: hardening — least-privilege RBAC, Valkey NetworkPolicy, restricted Pod Security, Grafana login, request timeouts, govulncheck; image on ghcr.io; front door with Envoy Gateway, cert-manager, oauth2-proxy and a rate limit, `make demo-edge`, see D-012. Next: the cloud cluster.)*

@@ -44,3 +44,22 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+
+  e2e:
+    # Checks that need a real cluster: RBAC, NetworkPolicy and the M5 proof,
+    # on a kind cluster built inside the runner.
+    needs: ci # skip it (and save minutes) when lint or tests already failed
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Kind cluster, deploy, RBAC + NetworkPolicy + two-replica checks
+        run: make e2e
+      - name: Pods and proxy logs (only when a check failed)
+        if: failure()
+        run: |
+          bin/kubectl --context kind-agent-budget -n agent-budget get pods -o wide
+          bin/kubectl --context kind-agent-budget -n agent-budget logs -l app.kubernetes.io/name=agent-budget-proxy --tail=50 --prefix

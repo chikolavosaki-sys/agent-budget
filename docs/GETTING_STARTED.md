@@ -178,6 +178,8 @@ hack/check-rbac.sh     # the proxy may do what it needs and nothing more
 hack/check-netpol.sh   # only proxy pods can reach Valkey
 ```
 
+`make e2e` runs `make demo` and then all three checks, always on the kind cluster (about 3–4 minutes once the cluster exists). CI runs it on every push to `main` and every pull request.
+
 Which pod writes the TokenBudget status (the *leader*):
 
 ```bash

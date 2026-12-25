@@ -250,6 +250,7 @@ make cover      # test coverage report
 make lint       # golangci-lint
 make demo       # everything on a local kind cluster (needs Docker)
 make demo-observe  # the same + Prometheus, Jaeger, Grafana
+make e2e       # make demo + RBAC, NetworkPolicy and two-replica checks (also in CI)
 make kind-ports # open proxy, Grafana, Jaeger and Prometheus on localhost
 make kind-down  # delete that cluster
 ```

@@ -2,6 +2,7 @@
 # Proves the proxy's ServiceAccount has only the rights it needs (least privilege).
 # Run against a cluster where config/default is applied (for example after `make kind-deploy`).
 set -euo pipefail
+KUBECTL=${KUBECTL:-kubectl} # make e2e passes the kind context; by hand it is your current cluster
 NS=${NS:-agent-budget}
 SA="system:serviceaccount:$NS:agent-budget-proxy"
 TB=tokenbudgets.budget.agentbudget.dev
@@ -11,7 +12,7 @@ fail=0
 expect() { # expect <yes|no> <kubectl auth can-i arguments...>
   local want=$1; shift
   local got
-  got=$(kubectl auth can-i "$@" --as="$SA" 2>/dev/null | head -n1 || true)
+  got=$($KUBECTL auth can-i "$@" --as="$SA" 2>/dev/null | head -n1 || true)
   if [ "$got" = "$want" ]; then echo "ok   $want: $*"; else echo "FAIL want $want, got '$got': $*"; fail=1; fi
 }
 

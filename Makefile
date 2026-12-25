@@ -32,10 +32,10 @@ SETUP_ENVTEST  := $(LOCALBIN)/setup-envtest
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
 	docker-build kind-up kind-down kind-load kind-secrets kind-deploy kind-undeploy demo \
-	demo-observe kind-ports valkey-up valkey-down test-valkey
+	demo-observe kind-ports valkey-up valkey-down test-valkey e2e
 
 help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}'
 
 build: ## Build all binaries into bin/
@@ -119,6 +119,11 @@ kind-undeploy: $(KUBECTL) ## Remove everything kind-deploy installed
 demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenBudgets, in one go
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 	$(KUBECTL_KIND) get tokenbudgets
+
+e2e: demo ## End-to-end checks on kind: RBAC, NetworkPolicy, two replicas (restarts pods: demo cluster only)
+	KUBECTL="$(KUBECTL_KIND)" hack/check-rbac.sh
+	KUBECTL="$(KUBECTL_KIND)" hack/check-netpol.sh
+	hack/prove-m5.sh
 
 demo-observe: ## Like demo, plus Prometheus, Jaeger and a Grafana dashboard (then: make kind-ports)
 	$(MAKE) demo DEPLOY_DIR=config/observability

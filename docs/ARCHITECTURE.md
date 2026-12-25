@@ -541,6 +541,7 @@ flowchart LR
 | `TestNonLeaderAppliesConfigButLeavesStatus` | envtest: a replica that is not the leader applies a new TokenBudget but writes no status; once leader, it does |
 | `TestParseStoreConfig`, `TestRunSweeper` | `BUDGET_STORE` / `VALKEY_ADDR` / `RESERVATION_TTL` checks; the sweeper charges an expired reservation and stops with its context |
 | `TestHardLimitUnderParallelLoad` | 40 workers through the real proxy, provider uses every token allowed: team ≤ 100, agent ≤ 50 |
+| `make e2e` (kind; also a CI job) | `hack/check-rbac.sh`: the proxy's ServiceAccount may do what it needs and nothing more; `hack/check-netpol.sh`: only proxy pods reach Valkey; `hack/prove-m5.sh`: two replicas share one budget and survive restarts |
 | `TestSettleOnEveryPath` (table) | usage → real tokens; provider error or unreachable → 0; broken stream or agent hang-up → everything reserved; no leak |
 | `TestConcurrentRecord` | 100 goroutines × 1000 updates, no lost updates |
 | `TestParse` (table), `TestLookup` | agents file validation (typos, missing owner, shared keys…) and key → agent |

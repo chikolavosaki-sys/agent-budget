@@ -131,7 +131,7 @@ Next steps: [Option F](docs/GETTING_STARTED.md#option-f--the-front-door-https-gi
 
 More options: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
-**Container image:** after every green CI run on `main`, CI pushes the image to `ghcr.io/chikolavosaki-sys/agent-budget` with two tags: `sha-<first 12 characters of the commit>` (never changes: use this one in a cluster) and `main` (the newest). It holds both `/proxy` and `/fakellm`. The package starts private, like the repository: a cluster needs an image pull secret, or the package must be made public in its GitHub settings.
+**Container image:** after every green CI run on `main`, CI pushes the image to `ghcr.io/chikolavosaki-sys/agent-budget` with two tags: `sha-<first 12 characters of the commit>` (never changes: use this one in a cluster) and `main` (the newest). It holds both `/proxy` and `/fakellm`. The package is public, like the repository: anyone can pull it, no login or image pull secret needed.
 
 ## 🔍 How it works
 

@@ -13,8 +13,8 @@
 #      oauth2-proxy          client-id, client-secret (a GitHub OAuth app with
 #                            callback https://<host>/oauth2/callback),
 #                            cookie-secret=<32 random hex characters>
-#   4. The image is private on ghcr.io until the package is made public;
-#      otherwise add an image pull secret.
+#   4. Nothing to do for the image: the ghcr.io package is public, so the
+#      cluster pulls it without an image pull secret.
 namespace: agent-budget
 resources:
   - ../edge

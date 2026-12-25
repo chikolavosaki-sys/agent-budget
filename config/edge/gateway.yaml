@@ -1,0 +1,66 @@
+# The front door: one Gateway (run by Envoy Gateway) with two listeners.
+#   http  (80)  only redirects to https (routes.yaml)
+#   https (443) TLS with the certificate in the Secret agent-budget-tls
+# The annotation makes cert-manager create and renew that certificate for the
+# listener's hostname, signed by the Issuer agent-budget-tls. On kind that is
+# our own small CA (below); the cloud overlay swaps in Let's Encrypt and the
+# real hostname.
+#
+# The kind CA, as in cert-manager's "bootstrapping a CA issuer": a self-signed
+# Issuer makes one CA certificate (isCA: true), and a CA Issuer signs the
+# Gateway's certificate with it. Clients trust the CA (ca.crt in the Secret),
+# like a browser trusts a root CA. A self-signed server certificate alone is
+# not a CA (CA:FALSE), so curl would refuse it as a trust anchor.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned-root
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agent-budget-ca
+spec:
+  isCA: true
+  commonName: agent-budget kind CA
+  secretName: agent-budget-ca
+  duration: 8760h # 1 year
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    kind: Issuer
+    name: selfsigned-root
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: agent-budget-tls
+spec:
+  ca:
+    secretName: agent-budget-ca
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: agent-budget
+  annotations:
+    cert-manager.io/issuer: agent-budget-tls
+spec:
+  gatewayClassName: agent-budget
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: agent-budget.test
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: agent-budget.test
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: agent-budget-tls

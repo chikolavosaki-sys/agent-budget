@@ -1,0 +1,30 @@
+# Cluster-wide pieces for the front door on kind, applied by `make edge-install`
+# (not part of the kustomization: these objects have no namespace).
+#
+# GatewayClass: "Gateways of this class are run by Envoy Gateway."
+# EnvoyProxy:   how Envoy Gateway runs them. On kind there is no cloud load
+#               balancer, so the Envoy Service is a ClusterIP (reach it with
+#               port-forward); a cloud overlay uses a LoadBalancer instead.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: agent-budget
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: agent-budget-kind
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: agent-budget-kind
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: ClusterIP

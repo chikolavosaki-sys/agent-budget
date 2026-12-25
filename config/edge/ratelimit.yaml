@@ -1,0 +1,20 @@
+# At most 20 new requests per second on the API route, per Envoy pod (a
+# "local" limit: no Redis needed). Anything above gets 429 from Envoy before
+# it reaches the proxy, so a flood cannot tie up the proxy or Valkey.
+# The console route has no limit: it is behind the GitHub login, and Grafana
+# loads dozens of files at once.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: api-rate-limit
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: api
+  rateLimit:
+    local:
+      rules:
+        - limit:
+            requests: 20
+            unit: Second

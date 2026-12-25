@@ -1,0 +1,59 @@
+# Which path goes where (HTTPRoutes attached to the Gateway in gateway.yaml).
+#
+#   http://...    anything      -> 301 to https (no API key ever goes in clear text)
+#   https://.../v1/...          -> the proxy; agents bring their virtual key
+#   https://... everything else -> oauth2-proxy: GitHub login, then /budgets,
+#                                  /metrics or Grafana (/grafana/)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: https-redirect
+spec:
+  parentRefs:
+    - name: agent-budget
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: api
+spec:
+  parentRefs:
+    - name: agent-budget
+      sectionName: https
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1
+      backendRefs:
+        - name: agent-budget-proxy
+          port: 8080
+      # Envoy cuts a request after 15 s by default; LLM answers can take
+      # minutes. 10 min stays below RESERVATION_TTL (15 min), so a call never
+      # outlives its reservation.
+      timeouts:
+        request: 10m
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: console
+spec:
+  parentRefs:
+    - name: agent-budget
+      sectionName: https
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: oauth2-proxy
+          port: 4180

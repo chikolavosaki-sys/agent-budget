@@ -13,6 +13,19 @@ Format:
 - Status: accepted | superseded by D-<n>
 ```
 
+## D-012: M6 front door — Gateway API with Envoy Gateway, cert-manager, oauth2-proxy with GitHub login (2026-12-25)
+- Context: M6 puts the proxy on the internet. Agents need HTTPS; `/budgets`, `/metrics` and Grafana need a login (open since D-007 and D-009); a flood of requests must not reach the proxy and Valkey. Everything must be free, and testable on kind first.
+- Options considered:
+  - Entry point: Ingress with ingress-nginx / **Gateway API with Envoy Gateway**. ingress-nginx was retired in March 2026: no more releases or security fixes (https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/). Gateway API is the Kubernetes successor to Ingress; Envoy Gateway v1.10 implements it and is a CNCF project.
+  - Certificates: by hand / **cert-manager** (renews by itself; reads the Gateway's listeners, so no separate Certificate object). On kind: a self-signed certificate / **a small CA made by cert-manager** (a self-signed server certificate is not a CA, so clients cannot be told to trust it properly).
+  - Login: Grafana's own users only / basic auth in Envoy (one shared password) / **oauth2-proxy with GitHub** (people log in with their GitHub account; only the listed GitHub users pass; free).
+  - Which paths need the login: everything / **all but `/v1/…`** (agents already prove who they are with their virtual key, D-007, and cannot do a browser login).
+  - Hostname: a bought domain / **one hostname with paths** (`/v1`, `/budgets`, `/metrics`, `/grafana/`) — works with a free cloud DNS name; the Go code does not change.
+  - Rate limit: none / global (needs Redis) / **local in each Envoy pod**: 20 requests per second on `/v1`.
+- Decision: `config/edge` adds a Gateway (http → 301 to https; https with the certificate in `agent-budget-tls`), three HTTPRoutes, an oauth2-proxy (v7.15.6, `--provider=github`, `--github-user` from the ConfigMap `oauth2-proxy-users`, client ID/secret and cookie secret from the Secret `oauth2-proxy`) and a `BackendTrafficPolicy` rate limit. Grafana is served under `/grafana/`. `/v1` gets `timeouts.request: 10m`: Envoy cuts a request after **15 s** by default (https://gateway.envoyproxy.io/docs/tasks/traffic/http-timeouts/), which would break long LLM calls; 10 min stays below `RESERVATION_TTL`. Jaeger and Prometheus are not exposed. `make demo-edge` installs Envoy Gateway v1.10.1 and cert-manager v1.21.4 with Helm; `hack/check-edge.sh` proves it in `make e2e`.
+- Why: a retired controller gets no security fixes, which matters most for the one component facing the internet. Leaving `/v1` without the GitHub login keeps agents working with any OpenAI SDK. `check-edge.sh` was run against broken versions: without the timeout a 20 s call got `504`; without the policy no request got `429`. Trade-offs we accept: Grafana asks for two logins (GitHub, then its `admin` password); the rate limit is per Envoy pod and per route, not per agent or per client; on kind the GitHub login cannot be finished (placeholder OAuth app) — only the redirect to GitHub is tested; Helm becomes a dev requirement; oauth2-proxy has one replica.
+- Status: accepted
+
 ## D-011: M5 shared counters — Valkey, one call per request, leader writes status (2026-12-23)
 - Context: counters lived in each proxy's memory: lost on restart, and two replicas would each count separately, so D-008 pinned one replica. The hard limit (D-010) must hold across replicas too.
 - Options considered:

@@ -45,6 +45,7 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 - ✅ **Metrics for Prometheus** at `GET /metrics`: input/output tokens per agent and team, and requests blocked by a budget, named after the OpenTelemetry GenAI conventions
 - ✅ **One trace per LLM call** in Jaeger (OpenTelemetry): agent, team, model, tokens, duration — the span stays open until the last streamed word
 - ✅ **Grafana dashboard** "token spend" on kind with `make demo-observe`: tokens by team and by agent, spend rate, blocked requests
+- ✅ **A front door for the internet** (`make demo-edge`): HTTPS with certificates from cert-manager, a **GitHub login** (oauth2-proxy) in front of `/budgets`, `/metrics` and Grafana, a rate limit on the API, and timeouts long enough for slow LLM answers — on [Envoy Gateway](https://gateway.envoyproxy.io) (Gateway API)
 - ✅ Thread-safe counters (mutex), proven with Go's race detector and a concurrency test
 - ✅ Ships with **`fakellm`**, a fake LLM server, so you can demo everything with no API key and no GPU
 
@@ -124,6 +125,9 @@ Next steps: [Option D](docs/GETTING_STARTED.md#option-d--on-kubernetes-with-kind
 
 `make demo-observe` does the same plus Prometheus, Jaeger and a Grafana dashboard; `make kind-ports` then opens them on localhost.
 Next steps: [Option E](docs/GETTING_STARTED.md#option-e--see-it-prometheus-jaeger-and-grafana).
+
+`make demo-edge` (needs [Helm](https://helm.sh)) adds the front door: HTTPS, a GitHub login and a rate limit, all through one hostname.
+Next steps: [Option F](docs/GETTING_STARTED.md#option-f--the-front-door-https-github-login-rate-limit).
 
 More options: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
@@ -287,7 +291,8 @@ Details: [ROADMAP.md](ROADMAP.md).
 - One Valkey **server** only: Valkey Cluster is not supported (the sweep script reads keys it cannot name in advance).
 - A call that runs longer than `RESERVATION_TTL` (15 min) is charged its whole reservation.
 - Changing the agents file needs a **proxy restart**; `TokenBudget` edits on Kubernetes are live.
-- `GET /budgets` and `GET /metrics` have **no login** — anyone who can reach the proxy can see names and spend (no keys or prompts). Login comes with M6.
+- `GET /budgets` and `GET /metrics` have **no login on the proxy itself** — anyone who can reach the proxy can see names and spend (no keys or prompts). Through the front door (`config/edge`) they need the GitHub login; inside the cluster they stay open.
+- The front door's **rate limit** counts per Envoy pod and per route, not per agent. Grafana asks for two logins there (GitHub, then its own `admin`).
 - The observability setup is a **demo**: Prometheus and Jaeger keep data only until their pod restarts, the token graphs count since each proxy pod started (the budget numbers in Valkey do not reset), and Grafana has a single `admin` user (random password in a Secret, no anonymous access). Traces are viewed in Jaeger's own UI: Jaeger 2.21+ dropped the API that Grafana's Jaeger plugin uses.
 - Only the **OpenAI-compatible** response format is understood.
 

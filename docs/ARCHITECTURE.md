@@ -2,7 +2,7 @@
 
 ## The big picture
 
-agent-budget will grow into four parts. Today the **proxy**, the **meter** (counters in memory or in Valkey), an **agent registry**, the **controller** and **telemetry** exist (M0 – M5).
+agent-budget will grow into four parts. Today the **proxy**, the **meter** (counters in memory or in Valkey), an **agent registry**, the **controller** and **telemetry** exist (M0 – M5), and a **front door** for the internet (M6, [below](#the-front-door-m6)).
 
 ```mermaid
 flowchart TB
@@ -464,6 +464,30 @@ All three keep data only in memory or `emptyDir`: fine for a demo, lost on resta
 
 ---
 
+## The front door (M6)
+
+On the internet, agents and people do not talk to the proxy directly. They come through one hostname, run by **Envoy Gateway** (Gateway API), set up by `config/edge` ([D-012](DECISIONS.md)):
+
+```mermaid
+flowchart LR
+    Agent["🤖 agent<br/>(virtual key)"] -- "https /v1/…" --> Envoy
+    Human["🧑 browser"] -- "https /budgets, /metrics, /grafana/" --> Envoy
+    Envoy["🚪 Envoy<br/>TLS, http→https,<br/>rate limit on /v1,<br/>10 min timeout on /v1"]
+    Envoy -- "/v1" --> Proxy["🛡️ proxy"]
+    Envoy -- "everything else" --> OAuth["🔑 oauth2-proxy<br/>GitHub login"]
+    OAuth -- "/budgets, /metrics" --> Proxy
+    OAuth -- "/grafana/" --> Grafana["📊 Grafana"]
+    CM["📜 cert-manager"] -. "certificate in Secret agent-budget-tls" .-> Envoy
+```
+
+Layer by layer, for one agent request:
+
+1. **Network**: the agent opens a TLS connection to the Envoy Service. Envoy shows the certificate cert-manager put in `agent-budget-tls`; the agent checks it against its CA. A plain-HTTP request only gets a `301` to `https://` — the key is never sent unencrypted by a client that follows it.
+2. **Envoy**: the path starts with `/v1`, so the route `api` matches. The local rate limit counts it (over 20/s in this Envoy pod → `429` from Envoy). Envoy opens a connection to the `agent-budget-proxy` Service and waits up to 10 minutes for the answer.
+3. **Proxy**: everything from "One request, layer by layer" above: key, reserve, forward, settle.
+
+For a person opening `/budgets`: Envoy sends it to oauth2-proxy. Without a valid login cookie, oauth2-proxy answers `302` to `github.com/login/oauth/authorize`; after the login, GitHub sends the browser back to `/oauth2/callback`, oauth2-proxy checks the GitHub user name against `oauth2-proxy-users`, sets an encrypted cookie and forwards the request to the proxy's `/budgets`.
+
 ## Failure cases
 
 | What goes wrong | What the agent sees | What the proxy logs |
@@ -495,6 +519,9 @@ All three keep data only in memory or `emptyDir`: fine for a demo, lost on resta
 | The leader replica loses its Lease | that replica restarts; the other keeps serving | `leader election lost` |
 | Jaeger (trace collector) down or slow | nothing: requests work and are counted as usual | `WARN telemetry export failed`; on shutdown `WARN could not send the last traces` after 5 s |
 | Prometheus down | nothing | nothing: `/metrics` is only read when Prometheus asks |
+| More than 20 requests per second on `/v1` through one Envoy pod (`config/edge`) | `429` from Envoy (`local_rate_limited`), not in the OpenAI error shape | nothing: the request never reaches the proxy |
+| A call through the gateway runs longer than 10 minutes | `504` from Envoy; the proxy charges the whole reservation (the agent hung up) | nothing logged |
+| oauth2-proxy down | `/budgets`, `/metrics`, `/grafana/` give `503`; agents on `/v1` are not affected | — |
 
 ## Shutdown
 
@@ -543,7 +570,7 @@ flowchart LR
 | `TestNonLeaderAppliesConfigButLeavesStatus` | envtest: a replica that is not the leader applies a new TokenBudget but writes no status; once leader, it does |
 | `TestParseStoreConfig`, `TestRunSweeper` | `BUDGET_STORE` / `VALKEY_ADDR` / `RESERVATION_TTL` checks; the sweeper charges an expired reservation and stops with its context |
 | `TestHardLimitUnderParallelLoad` | 40 workers through the real proxy, provider uses every token allowed: team ≤ 100, agent ≤ 50 |
-| `make e2e` (kind; also a CI job) | `hack/check-rbac.sh`: the proxy's ServiceAccount may do what it needs and nothing more; `hack/check-netpol.sh`: only proxy pods reach Valkey; `hack/check-podsecurity.sh`: the namespace refuses pods that could run as root; `hack/check-grafana.sh`: Grafana refuses no login and `admin/admin`; `hack/prove-m5.sh`: two replicas share one budget and survive restarts |
+| `make e2e` (kind; also a CI job) | `hack/check-rbac.sh`: the proxy's ServiceAccount may do what it needs and nothing more; `hack/check-netpol.sh`: only proxy pods reach Valkey; `hack/check-podsecurity.sh`: the namespace refuses pods that could run as root; `hack/check-grafana.sh`: Grafana refuses no login and `admin/admin`; `hack/check-edge.sh`: HTTPS with cert-manager's certificate, http → https, a 20 s call passes the gateway, the console paths need the GitHub login, the API is rate limited; `hack/prove-m5.sh`: two replicas share one budget and survive restarts |
 | `TestSettleOnEveryPath` (table) | usage → real tokens; provider error or unreachable → 0; broken stream or agent hang-up → everything reserved; no leak |
 | `TestConcurrentRecord` | 100 goroutines × 1000 updates, no lost updates |
 | `TestParse` (table), `TestLookup` | agents file validation (typos, missing owner, shared keys…) and key → agent |

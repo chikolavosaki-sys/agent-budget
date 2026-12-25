@@ -4,7 +4,7 @@
 
 - [x] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget (hard limit). *(done 2026-12-19 — answers shortened to what is left, `DEFAULT_MAX_TOKENS`, `reserved` in `/budgets`; see D-010)*
 - [x] M5 — durable counters and two replicas. *(done 2026-12-23 — see the milestone below)*
-- [ ] M6 — deploy: a free cloud Kubernetes cluster (GitHub Student Developer Pack), a domain with HTTPS, a login in front of `/budgets`, `/metrics` and the dashboards, a real model; check zero downtime during a rolling update there.
+- [ ] M6 — deploy: a free cloud Kubernetes cluster (GitHub Student Developer Pack), a domain with HTTPS, a login in front of `/budgets`, `/metrics` and the dashboards, a real model; check zero downtime during a rolling update there. *(on kind so far, 2026-12-25: hardening — least-privilege RBAC, Valkey NetworkPolicy, restricted Pod Security, Grafana login, request timeouts, govulncheck; image on ghcr.io; front door with Envoy Gateway, cert-manager, oauth2-proxy and a rate limit, `make demo-edge`, see D-012. Next: the cloud cluster.)*
 
 ## Milestones
 

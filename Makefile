@@ -3,6 +3,7 @@
 BIN_DIR := bin
 LOCALBIN := $(abspath $(BIN_DIR))
 GOLANGCI_LINT ?= golangci-lint
+HELM ?= helm
 # Agents file for `make run-proxy`. Override: make run-proxy AGENTS_FILE=my-agents.json
 AGENTS_FILE ?= examples/agents.json
 # Container image and local cluster used by the kind-* targets.
@@ -24,6 +25,8 @@ CONTROLLER_TOOLS_VERSION ?= v0.23.0
 SETUP_ENVTEST_VERSION    ?= release-0.25
 ENVTEST_K8S_VERSION      ?= 1.37.x
 GOVULNCHECK_VERSION      ?= v1.11.0
+ENVOY_GATEWAY_VERSION    ?= v1.10.1
+CERT_MANAGER_VERSION     ?= v1.21.4
 
 KIND           := $(LOCALBIN)/kind
 KUBECTL        := $(LOCALBIN)/kubectl
@@ -34,7 +37,8 @@ GOVULNCHECK    := $(LOCALBIN)/govulncheck
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
 	docker-build kind-up kind-down kind-load kind-secrets kind-deploy kind-undeploy demo \
-	demo-observe kind-ports valkey-up valkey-down test-valkey e2e vulncheck
+	demo-observe kind-ports valkey-up valkey-down test-valkey e2e vulncheck \
+	edge-install kind-edge-secrets demo-edge
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -129,13 +133,34 @@ demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenB
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 	$(KUBECTL_KIND) get tokenbudgets
 
-e2e: build ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, Grafana login, two replicas (restarts pods: demo cluster only)
-	$(MAKE) demo DEPLOY_DIR=config/observability
+e2e: build ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, Grafana login, HTTPS front door, two replicas (restarts pods: demo cluster only)
+	$(MAKE) demo-edge
 	KUBECTL="$(KUBECTL_KIND)" hack/check-rbac.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-netpol.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-podsecurity.sh
-	KUBECTL="$(KUBECTL_KIND)" hack/check-grafana.sh
+	KUBECTL="$(KUBECTL_KIND)" GRAFANA_PATH=/grafana hack/check-grafana.sh
+	KUBECTL="$(KUBECTL_KIND)" hack/check-edge.sh
 	hack/prove-m5.sh
+
+edge-install: $(KUBECTL) ## Install Envoy Gateway and cert-manager into kind (needs helm), and the kind GatewayClass
+	$(HELM) upgrade --install eg oci://docker.io/envoyproxy/gateway-helm --version $(ENVOY_GATEWAY_VERSION) \
+		--kube-context kind-$(KIND_CLUSTER) -n envoy-gateway-system --create-namespace --wait --timeout 5m
+	$(HELM) upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager --version $(CERT_MANAGER_VERSION) \
+		--kube-context kind-$(KIND_CLUSTER) -n cert-manager --create-namespace \
+		-f config/edge/cert-manager-values.yaml --wait --timeout 5m
+	$(KUBECTL_KIND) apply -f config/edge/gatewayclass-kind.yaml
+
+kind-edge-secrets: $(KUBECTL) kind-secrets ## oauth2-proxy Secret in kind: placeholder GitHub OAuth app, random cookie secret (never printed)
+	@$(KUBECTL_KIND) -n agent-budget get secret oauth2-proxy >/dev/null 2>&1 || \
+		$(KUBECTL_KIND) -n agent-budget create secret generic oauth2-proxy \
+			--from-literal=client-id=kind-placeholder --from-literal=client-secret=kind-placeholder \
+			--from-literal=cookie-secret="$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" >/dev/null
+
+demo-edge: kind-up kind-load edge-install kind-edge-secrets ## Like demo-observe, plus HTTPS, a GitHub login and a rate limit in front (config/edge)
+	$(MAKE) kind-deploy DEPLOY_DIR=config/edge
+	$(KUBECTL_KIND) -n agent-budget wait --for=condition=Programmed gateway/agent-budget --timeout=180s
+	$(KUBECTL_KIND) -n agent-budget wait --for=condition=Ready certificate/agent-budget-tls --timeout=180s
+	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 
 demo-observe: ## Like demo, plus Prometheus, Jaeger and a Grafana dashboard (then: make kind-ports)
 	$(MAKE) demo DEPLOY_DIR=config/observability

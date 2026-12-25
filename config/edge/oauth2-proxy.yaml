@@ -1,0 +1,100 @@
+# oauth2-proxy: GitHub login in front of /budgets, /metrics and Grafana.
+# Only the GitHub users listed in the ConfigMap oauth2-proxy-users may pass
+# (anyone else gets "missing github user", checked in oauth2-proxy's source).
+# The GitHub OAuth app's client ID and secret and the cookie secret come from
+# the Secret oauth2-proxy (`make kind-edge-secrets` puts placeholders there:
+# the login redirect works on kind, but nobody can finish a login).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oauth2-proxy
+  labels:
+    app.kubernetes.io/name: oauth2-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oauth2-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: oauth2-proxy
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # the image's nonroot user
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: oauth2-proxy
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+          args:
+            - --http-address=0.0.0.0:4180
+            - --provider=github
+            - --github-user=$(GITHUB_USERS)
+            - --email-domain=* # the GitHub user list above decides, not the e-mail
+            - --reverse-proxy=true # behind Envoy: trust its X-Forwarded-* headers
+            - --cookie-secure=true
+            - --skip-provider-button=true
+            # After login, by path (the path is passed on unchanged):
+            - --upstream=http://agent-budget-proxy:8080/budgets
+            - --upstream=http://agent-budget-proxy:8080/metrics
+            - --upstream=http://grafana:3000/grafana/
+          env:
+            - name: GITHUB_USERS
+              valueFrom:
+                configMapKeyRef:
+                  name: oauth2-proxy-users
+                  key: users
+            - name: OAUTH2_PROXY_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: oauth2-proxy
+                  key: client-id
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oauth2-proxy
+                  key: client-secret
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: oauth2-proxy
+                  key: cookie-secret
+          ports:
+            - name: http
+              containerPort: 4180
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oauth2-proxy
+spec:
+  selector:
+    app.kubernetes.io/name: oauth2-proxy
+  ports:
+    - name: http
+      port: 4180
+      targetPort: http

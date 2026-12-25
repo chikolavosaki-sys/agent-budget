@@ -1,0 +1,21 @@
+# Demo install with a front door: everything in config/observability, plus
+# HTTPS (Envoy Gateway + cert-manager), a GitHub login (oauth2-proxy) in front
+# of /budgets, /metrics and Grafana, and a rate limit on the API.
+#
+#   make demo-edge   (installs Envoy Gateway and cert-manager first)
+#
+# On kind the hostname is agent-budget.test and the certificate is
+# self-signed; hack/check-edge.sh tests it all.
+namespace: agent-budget
+resources:
+  - ../observability
+  - gateway.yaml
+  - routes.yaml
+  - ratelimit.yaml
+  - oauth2-proxy.yaml
+patches:
+  - path: grafana-subpath.yaml
+configMapGenerator:
+  - name: oauth2-proxy-users
+    literals:
+      - users=nobody-yet # comma-separated GitHub user names; set the real ones in the cloud overlay

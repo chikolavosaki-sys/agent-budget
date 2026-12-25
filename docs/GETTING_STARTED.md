@@ -248,6 +248,41 @@ The bars count **since each proxy pod started**: Prometheus reads both pods and 
 
 Clean up as in Option D, but name the folder: `make kind-undeploy DEPLOY_DIR=config/observability`.
 
+## Option F — the front door (HTTPS, GitHub login, rate limit)
+
+Option E, plus what a public install needs in front of it ([D-012](DECISIONS.md)). Think of a building's main gate: one gate (the **Gateway**), a guard who checks ID cards (**oauth2-proxy**, with GitHub as the ID office), a lock on the doors (**HTTPS**, certificates from **cert-manager**) and a turnstile that lets only so many people in per second (the **rate limit**).
+
+| Path | Goes to | Who may pass |
+|---|---|---|
+| `http://…` anything | `301` to `https://…` | — |
+| `https://…/v1/…` | the proxy | agents with their virtual key (as before); at most 20 requests/s per Envoy pod |
+| `https://…/budgets`, `/metrics`, `/grafana/` | oauth2-proxy, then the proxy or Grafana | GitHub users listed in the ConfigMap `oauth2-proxy-users` |
+
+**Needs:** Docker, [Helm](https://helm.sh) 3 or newer, and a few minutes the first time.
+
+```bash
+make demo-edge          # cluster, Envoy Gateway, cert-manager, then config/edge
+make build              # check-edge makes its own test agent with bin/proxy keygen
+KUBECTL="./bin/kubectl --context kind-agent-budget" hack/check-edge.sh
+```
+
+`check-edge.sh` prints one line per check: the certificate is valid for `agent-budget.test`, http redirects, an agent gets `200` with its key and `401` without, a 20-second answer is not cut off, the three console paths redirect to GitHub's login page, and a burst of requests gets `429`.
+
+To try it with curl yourself, open a tunnel to Envoy and point the name at it:
+
+```bash
+SVC=$(./bin/kubectl --context kind-agent-budget -n envoy-gateway-system get svc \
+  -l gateway.envoyproxy.io/owning-gateway-name=agent-budget -o jsonpath='{.items[0].metadata.name}')
+./bin/kubectl --context kind-agent-budget -n envoy-gateway-system port-forward svc/$SVC 8443:443 &
+curl -k --resolve agent-budget.test:8443:127.0.0.1 https://agent-budget.test:8443/budgets -i | head -3
+```
+
+`-k` skips the certificate check: the kind certificate comes from a CA made inside the cluster, which your computer does not know. (`check-edge.sh` trusts that CA instead.)
+
+**On kind the GitHub login cannot be finished**: the Secret `oauth2-proxy` holds placeholder values, so GitHub would reject the login. For a real login, create a GitHub OAuth app (GitHub → Settings → Developer settings → OAuth Apps), with callback URL `https://<your host>/oauth2/callback`, and put its client ID and secret in that Secret. Never commit them.
+
+Clean up: `make kind-undeploy DEPLOY_DIR=config/edge` (Envoy Gateway and cert-manager stay; `make kind-down` removes everything).
+
 ---
 
 ## Agents, keys and budgets

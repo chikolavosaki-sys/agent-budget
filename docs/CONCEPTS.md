@@ -279,6 +279,27 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 
 **Chaos testing** — Breaking things on purpose (killing pods, stopping Valkey) to check that the system behaves as claimed. `hack/prove-m5.sh` does this on kind.
 
+## The front door (M6)
+
+**Ingress / Gateway API** — Kubernetes objects that say how traffic from outside the cluster reaches Services inside: which hostname and path go to which Service. *Gateway API* is the newer, richer successor of *Ingress*. A **Gateway** is the entrance (its ports and certificates); an **HTTPRoute** is a rule like "`/v1` goes to the proxy".
+*Analogy:* the Gateway is a building's main gate; HTTPRoutes are the signboards inside that send each visitor to the right room.
+
+**Gateway controller (Envoy Gateway)** — The program that reads Gateways and HTTPRoutes and runs a real proxy (**Envoy**) that does what they say. The YAML alone does nothing without it. We chose Envoy Gateway because ingress-nginx, the most used Ingress controller, was retired in March 2026 ([D-012](DECISIONS.md)).
+*Analogy:* the signboards are only paint; the guard at the gate (Envoy) is the one who actually sends people the right way.
+
+**TLS certificate / CA** — A certificate proves "this server really is `agent-budget.test`", signed by a **CA** (certificate authority) that the client already trusts. With it, everything between the agent and the gateway is encrypted (HTTPS), so a virtual key can never be read on the way.
+*Analogy:* a passport (certificate) is trusted because a government (CA) issued it; a passport you printed yourself is trusted by nobody.
+
+**cert-manager / Let's Encrypt / ACME** — cert-manager runs in the cluster, asks a CA for certificates and renews them before they expire. *Let's Encrypt* is a free public CA; *ACME* is the protocol it speaks: it checks you control the hostname by asking for a file at `http://<host>/.well-known/acme-challenge/…` (*HTTP-01*). On kind we use our own small CA instead, because Let's Encrypt cannot reach a laptop.
+
+**OAuth login (oauth2-proxy)** — Instead of keeping its own passwords, a site sends you to GitHub to log in; GitHub sends you back with proof of who you are. *oauth2-proxy* does this in front of apps that have no such login (`/budgets`, `/metrics`) and only lets listed GitHub users through. It remembers you with an encrypted cookie.
+*Analogy:* a club that lets you in when you show your college ID card, instead of handing out its own cards.
+
+**Rate limit** — At most N requests per second; the rest get `429` straight away. *Local* means each Envoy pod counts on its own. It protects the proxy and Valkey from floods; it is not a budget.
+*Analogy:* a turnstile that lets only 20 people per second through, whoever they are.
+
+**Request timeout** — How long the gateway waits for an answer before giving up (`504`). Envoy's default is 15 s, too short for LLM answers, so `/v1` gets 10 minutes.
+
 ## Coming in later milestones
 
 **kagent** — An open-source project for running AI agents on Kubernetes; our planned first integration.

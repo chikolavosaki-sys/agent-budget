@@ -1,0 +1,10 @@
+# cert-manager Helm values (`make edge-install`): install its CRDs and let it
+# read Gateway resources, so a Gateway listener with a hostname gets a
+# certificate without a separate Certificate object.
+crds:
+  enabled: true
+config:
+  apiVersion: controller.config.cert-manager.io/v1alpha1
+  kind: ControllerConfiguration
+  gatewayAPI:
+    enabled: true

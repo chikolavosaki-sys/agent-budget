@@ -1,0 +1,22 @@
+# Only proxy pods may open Valkey's port; every other pod (in this namespace
+# or any other) is refused. The password is the second lock.
+# Needs a network plugin that enforces NetworkPolicy (kind's kindnet does);
+# hack/check-netpol.sh proves it on a cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agent-budget-valkey
+spec:
+  podSelector: # which pods this protects: Valkey
+    matchLabels:
+      app.kubernetes.io/name: agent-budget-valkey
+  policyTypes:
+    - Ingress # rules for traffic coming in to Valkey; anything not allowed below is refused
+  ingress:
+    - from:
+        - podSelector: # only pods with the proxy's label, in this namespace
+            matchLabels:
+              app.kubernetes.io/name: agent-budget-proxy
+      ports:
+        - port: 6379
+          protocol: TCP

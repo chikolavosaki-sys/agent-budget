@@ -171,6 +171,13 @@ hack/prove-m5.sh
 
 It checks that both pods apply a new TokenBudget, that 40 parallel calls split over both pods stay within the budget (and both pods, Valkey and `kubectl get tb` agree), and that the counts survive deleting the leader pod, stopping Valkey (requests get `503` meanwhile) and killing Valkey with `kill -9`. It restarts pods, so run it only on the demo cluster.
 
+Two security checks (they only ask or start throwaway pods, nothing is changed):
+
+```bash
+hack/check-rbac.sh     # the proxy may do what it needs and nothing more
+hack/check-netpol.sh   # only proxy pods can reach Valkey
+```
+
 Which pod writes the TokenBudget status (the *leader*):
 
 ```bash

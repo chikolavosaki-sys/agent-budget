@@ -333,7 +333,7 @@ Every replica runs the controller and applies the TokenBudgets to its own limits
 
 ### On Kubernetes
 
-- **Valkey**: a StatefulSet with one pod and its own 1 Gi volume (`/data`). AOF (`appendonly yes`, `appendfsync everysec`) writes every change to disk once per second, so a crash loses at most about 1 s of counts. `maxmemory-policy noeviction`: when memory is full Valkey refuses writes (→ `503`) instead of deleting keys, because a deleted counter would reset a budget. The password comes from the Secret `agent-budget-valkey` (`make kind-deploy` creates a random one).
+- **Valkey**: a StatefulSet with one pod and its own 1 Gi volume (`/data`). AOF (`appendonly yes`, `appendfsync everysec`) writes every change to disk once per second, so a crash loses at most about 1 s of counts. `maxmemory-policy noeviction`: when memory is full Valkey refuses writes (→ `503`) instead of deleting keys, because a deleted counter would reset a budget. The password comes from the Secret `agent-budget-valkey` (`make kind-deploy` creates a random one). A NetworkPolicy lets only proxy pods of the same namespace open its port; any other pod gets no answer, so the password is a second lock, not the only one (`hack/check-netpol.sh` proves it).
 - **Proxy**: 2 replicas, `RollingUpdate` with `maxUnavailable: 0` (start a new pod before stopping an old one).
 - `/readyz` does **not** check Valkey: it is shared, so one Valkey outage would take every replica out of the Service at once. Instead every request gets a clear `503`.
 

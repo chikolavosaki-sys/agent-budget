@@ -233,7 +233,7 @@ agent-budget/
 │   ├── telemetry/          # OpenTelemetry metrics (/metrics) and traces (OTLP)
 │   └── controller/         # TokenBudgets → live config, usage → status
 ├── docs/             # architecture, getting started, concepts, decisions
-├── hack/             # dev scripts: prove-m5.sh checks two replicas on kind
+├── hack/             # dev scripts on kind: prove-m5.sh (two replicas), check-rbac.sh, check-netpol.sh
 ├── Dockerfile        # image with proxy + fakellm
 ├── Makefile          # build / test / lint / run / demo
 └── ROADMAP.md

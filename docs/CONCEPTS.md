@@ -168,6 +168,9 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 **ServiceAccount and RBAC** — A ServiceAccount is the identity of a pod; RBAC (role-based access control) lists what that identity may do. Our proxy may read TokenBudgets in any namespace and update their status (a *ClusterRole*), and create and renew its leader-election Lease and events only in its own namespace (a *Role*) — nothing else (*least privilege*). `hack/check-rbac.sh` checks this on a live cluster.
 *Analogy:* the canteen staff's ID card opens the store room, not the principal's office.
 
+**NetworkPolicy** — A firewall rule for pods: which pods may open a connection to which. Ours lets only proxy pods (same namespace) reach Valkey's port; packets from any other pod are dropped. Kubernetes only stores the rule — the network plugin enforces it (kind's kindnet does; some plugins do not). It trusts labels, so anyone who may create pods in the namespace could copy the proxy's label: that is why Valkey also has a password (*defense in depth*). `hack/check-netpol.sh` checks it with throwaway pods.
+*Analogy:* a guard at the store-room door who lets in only canteen staff — and the store room still has its own lock.
+
 **Liveness vs. readiness probe** — Kubernetes calls `/healthz` to ask "are you alive?" (no → restart the pod) and `/readyz` to ask "may I send you traffic?" (no → wait). Our `/readyz` says no until the first budget config is loaded, so no request is refused just because the proxy has not read the budgets yet.
 *Analogy:* a shop that is open (alive) but still arranging the shelves (not ready).
 

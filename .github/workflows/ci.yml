@@ -75,3 +75,25 @@ jobs:
         run: |
           bin/kubectl --context kind-agent-budget -n agent-budget get pods -o wide
           bin/kubectl --context kind-agent-budget -n agent-budget logs -l app.kubernetes.io/name=agent-budget-proxy --tail=50 --prefix
+
+  image:
+    # Publish the image only from main, and only after lint, tests,
+    # govulncheck and the e2e checks passed. Tags: the commit (sha-...) and main.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [ci, e2e]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io with this run's own GITHUB_TOKEN
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and push to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build -t "$IMAGE:sha-${GITHUB_SHA::12}" -t "$IMAGE:main" .
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$IMAGE"
+          docker logout ghcr.io
+          echo "pushed $IMAGE:sha-${GITHUB_SHA::12} and $IMAGE:main"

@@ -27,6 +27,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/proxy ./cmd/proxy 
 
 # ---- Stage 2: run (tiny image: no shell, no package manager) ----
 FROM gcr.io/distroless/static-debian13:nonroot
+# Links the image on ghcr.io to this repository (and its access rules).
+LABEL org.opencontainers.image.source=https://github.com/chikolavosaki-sys/agent-budget
 COPY --from=build /out/proxy /out/fakellm /
 # 65532 is the "nonroot" user of distroless images: never run as root.
 USER 65532:65532

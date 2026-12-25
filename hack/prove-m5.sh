@@ -59,7 +59,7 @@ apiVersion: budget.agentbudget.dev/v1alpha1
 kind: TokenBudget
 metadata: {name: m5-proof, namespace: default}
 spec:
-  limit: 1000
+  limit: 1000000 # counts stay in Valkey across runs: room for many
   agents: [{name: proof-bot, owner: m5-check, keySHA256: $HASH}]
 EOF
 A=$(proxies | sed -n 1p); B=$(proxies | sed -n 2p); forward "$A" 18081; forward "$B" 18082
@@ -94,17 +94,17 @@ ok "lease moved from $OLD to $L; both pods still say used $UA"
 echo "--- 6. Valkey stops: requests get 503; it comes back with every count"
 $K scale statefulset agent-budget-valkey --replicas=0 >/dev/null
 $K wait --for=delete pod/agent-budget-valkey-0 --timeout=60s >/dev/null 2>&1 || true
-[ "$(ask 18081 ab-demo-search-bot)" = 503 ] || fail "with Valkey down a request did not get 503"
+[ "$(ask 18081 "$KEY")" = 503 ] || fail "with Valkey down a request did not get 503"
 ok "Valkey down: 503 (fail closed)"
 $K scale statefulset agent-budget-valkey --replicas=1 >/dev/null
 $K rollout status statefulset agent-budget-valkey --timeout=120s >/dev/null
-until_ok 20 answers 18081 ab-demo-search-bot 200 || fail "requests do not work again after Valkey came back"
+until_ok 20 answers 18081 "$KEY" 200 || fail "requests do not work again after Valkey came back"
 [ "$(team 18082 payments)" = "$UA 0" ] || fail "payments lost its count across a Valkey restart"
 ok "Valkey back: requests work, payments still used $UA (kept on its volume)"
 
 echo "--- 7. Valkey crashes (kill -9): the AOF keeps what was written"
-[ "$(ask 18081 ab-demo-search-bot)" = 200 ] || fail "search-bot request failed"
-read -r S1 _ < <(team 18081 search)
+[ "$(ask 18081 "$KEY")" = 200 ] || fail "proof-bot request failed"
+read -r S1 _ < <(team 18081 m5-proof)
 sleep 2 # appendfsync everysec: give the AOF one second to reach the disk
 RESTARTS=$($K get pod agent-budget-valkey-0 -o jsonpath='{.status.containerStatuses[0].restartCount}')
 $K exec agent-budget-valkey-0 -- sh -c 'kill -9 $(pidof valkey-server)' || true
@@ -113,9 +113,9 @@ until_ok 60 restarted || fail "Valkey did not restart after kill -9"
 $K wait --for=condition=Ready pod/agent-budget-valkey-0 --timeout=60s >/dev/null
 budgets_ok() { [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' localhost:18081/budgets)" = 200 ]; }
 until_ok 20 budgets_ok || fail "/budgets does not work after the crash"
-read -r S2 _ < <(team 18081 search)
-[ "$S2" = "$S1" ] || fail "search used $S1 before the crash, $S2 after"
+read -r S2 _ < <(team 18081 m5-proof)
+[ "$S2" = "$S1" ] || fail "m5-proof used $S1 before the crash, $S2 after"
 [ "$(team 18082 payments)" = "$UA 0" ] || fail "payments lost its count in the crash"
-ok "after kill -9: search still used $S1, payments still used $UA"
+ok "after kill -9: m5-proof still used $S1, payments still used $UA"
 
 echo "M5 proof: all checks passed"

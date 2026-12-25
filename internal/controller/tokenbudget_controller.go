@@ -65,9 +65,9 @@ type TokenBudgetReconciler struct {
 
 // +kubebuilder:rbac:groups=budget.agentbudget.dev,resources=tokenbudgets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=budget.agentbudget.dev,resources=tokenbudgets/status,verbs=get;update;patch
-// Leader election (only the leader writes status):
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;create;update
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// Leader election (only the leader writes status), only in the proxy's own namespace:
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;create;update,namespace=agent-budget
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch,namespace=agent-budget
 
 // Reconcile reads every TokenBudget, applies the resulting config to the
 // proxy, and updates each TokenBudget's status. It is idempotent: running it

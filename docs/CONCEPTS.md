@@ -165,7 +165,7 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 **Atomic swap** — The new config is built on the side and then put in place in one step (`atomic.Pointer`), so a request sees either the whole old config or the whole new one, never half of each.
 *Analogy:* changing the menu board by hanging a new board, not by rubbing out one line at a time while people are reading.
 
-**ServiceAccount and RBAC** — A ServiceAccount is the identity of a pod; RBAC (role-based access control) lists what that identity may do. Our proxy may only read TokenBudgets and update their status — nothing else (*least privilege*).
+**ServiceAccount and RBAC** — A ServiceAccount is the identity of a pod; RBAC (role-based access control) lists what that identity may do. Our proxy may read TokenBudgets in any namespace and update their status (a *ClusterRole*), and create and renew its leader-election Lease and events only in its own namespace (a *Role*) — nothing else (*least privilege*). `hack/check-rbac.sh` checks this on a live cluster.
 *Analogy:* the canteen staff's ID card opens the store room, not the principal's office.
 
 **Liveness vs. readiness probe** — Kubernetes calls `/healthz` to ask "are you alive?" (no → restart the pod) and `/readyz` to ask "may I send you traffic?" (no → wait). Our `/readyz` says no until the first budget config is loaded, so no request is refused just because the proxy has not read the budgets yet.

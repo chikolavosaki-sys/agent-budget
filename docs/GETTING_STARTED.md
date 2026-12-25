@@ -171,14 +171,15 @@ hack/prove-m5.sh
 
 It checks that both pods apply a new TokenBudget, that 40 parallel calls split over both pods stay within the budget (and both pods, Valkey and `kubectl get tb` agree), and that the counts survive deleting the leader pod, stopping Valkey (requests get `503` meanwhile) and killing Valkey with `kill -9`. It restarts pods, so run it only on the demo cluster.
 
-Two security checks (they only ask or start throwaway pods, nothing is changed):
+Three security checks (they only ask, dry-run or start throwaway pods; nothing else is changed):
 
 ```bash
-hack/check-rbac.sh     # the proxy may do what it needs and nothing more
-hack/check-netpol.sh   # only proxy pods can reach Valkey
+hack/check-rbac.sh         # the proxy may do what it needs and nothing more
+hack/check-netpol.sh       # only proxy pods can reach Valkey
+hack/check-podsecurity.sh  # pods that could run as root are refused in agent-budget
 ```
 
-`make e2e` runs `make demo` and then all three checks, always on the kind cluster (about 3–4 minutes once the cluster exists). CI runs it on every push to `main` and every pull request.
+`make e2e` runs `make build demo` and then these checks and `hack/prove-m5.sh`, always on the kind cluster (about 3–4 minutes once the cluster exists). CI runs it on every push to `main` and every pull request.
 
 Which pod writes the TokenBudget status (the *leader*):
 

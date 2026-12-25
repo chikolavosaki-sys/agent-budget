@@ -101,7 +101,8 @@ kind-load: $(KIND) docker-build ## Build the image and copy it into the kind clu
 	$(KIND) load docker-image $(IMG) --name $(KIND_CLUSTER)
 
 kind-secrets: $(KUBECTL) ## Create the Valkey password Secret in kind if it does not exist (never printed)
-	@$(KUBECTL_KIND) create namespace agent-budget --dry-run=client -o yaml | $(KUBECTL_KIND) apply -f - >/dev/null
+	@# Create the namespace only if missing: config/default owns its labels.
+	@$(KUBECTL_KIND) get namespace agent-budget >/dev/null 2>&1 || $(KUBECTL_KIND) create namespace agent-budget >/dev/null
 	@$(KUBECTL_KIND) -n agent-budget get secret agent-budget-valkey >/dev/null 2>&1 || \
 		$(KUBECTL_KIND) -n agent-budget create secret generic agent-budget-valkey \
 			--from-literal=password="$$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -120,9 +121,10 @@ demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenB
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 	$(KUBECTL_KIND) get tokenbudgets
 
-e2e: build demo ## End-to-end checks on kind: RBAC, NetworkPolicy, two replicas (restarts pods: demo cluster only)
+e2e: build demo ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, two replicas (restarts pods: demo cluster only)
 	KUBECTL="$(KUBECTL_KIND)" hack/check-rbac.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-netpol.sh
+	KUBECTL="$(KUBECTL_KIND)" hack/check-podsecurity.sh
 	hack/prove-m5.sh
 
 demo-observe: ## Like demo, plus Prometheus, Jaeger and a Grafana dashboard (then: make kind-ports)

@@ -14,9 +14,20 @@ probe() { # probe <open|blocked> <namespace> <app label for the test pod>
   local want=$1 ns=$2 label=$3 pod="netpol-probe-$RANDOM" phase="" out code got
   # Run, wait, then read the logs: `kubectl run -i` can miss the output of a
   # pod that ends before kubectl attaches.
-  $KUBECTL -n "$ns" run "$pod" --restart=Never --image="$IMAGE" \
-    --labels="app.kubernetes.io/name=$label" \
-    --command -- timeout 5 valkey-cli -h "$HOST" ping >/dev/null
+  # The pod follows the "restricted" Pod Security rules of our namespace.
+  $KUBECTL apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: Pod
+metadata: {name: $pod, namespace: $ns, labels: {app.kubernetes.io/name: $label}}
+spec:
+  restartPolicy: Never
+  securityContext: {runAsNonRoot: true, runAsUser: 999, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: probe
+      image: $IMAGE
+      command: [timeout, "5", valkey-cli, -h, $HOST, ping]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+YAML
   for _ in $(seq 60); do
     phase=$($KUBECTL -n "$ns" get pod "$pod" -o jsonpath='{.status.phase}')
     case $phase in Succeeded|Failed) break ;; esac

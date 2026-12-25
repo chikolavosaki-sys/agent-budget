@@ -53,6 +53,7 @@ ok "lease agent-budget-proxy held by $L"
 
 echo "--- 3. every replica applies a new TokenBudget"
 read -r KEY HASH < <(bin/proxy keygen | awk '/^key:/{k=$2} /^key_sha256:/{h=$2} END{print k, h}')
+[ -n "$HASH" ] || fail "bin/proxy keygen gave no key (run make build first)"
 $KC apply -f - >/dev/null <<EOF
 apiVersion: budget.agentbudget.dev/v1alpha1
 kind: TokenBudget

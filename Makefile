@@ -120,7 +120,7 @@ demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenB
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 	$(KUBECTL_KIND) get tokenbudgets
 
-e2e: demo ## End-to-end checks on kind: RBAC, NetworkPolicy, two replicas (restarts pods: demo cluster only)
+e2e: build demo ## End-to-end checks on kind: RBAC, NetworkPolicy, two replicas (restarts pods: demo cluster only)
 	KUBECTL="$(KUBECTL_KIND)" hack/check-rbac.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-netpol.sh
 	hack/prove-m5.sh

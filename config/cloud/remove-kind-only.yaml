@@ -1,0 +1,24 @@
+# Things only the kind demo needs: the fake LLM and the kind CA.
+$patch: delete
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fakellm
+---
+$patch: delete
+apiVersion: v1
+kind: Service
+metadata:
+  name: fakellm
+---
+$patch: delete
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned-root
+---
+$patch: delete
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: agent-budget-ca

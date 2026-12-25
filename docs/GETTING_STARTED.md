@@ -283,6 +283,8 @@ curl -k --resolve agent-budget.test:8443:127.0.0.1 https://agent-budget.test:844
 
 Clean up: `make kind-undeploy DEPLOY_DIR=config/edge` (Envoy Gateway and cert-manager stay; `make kind-down` removes everything).
 
+**In the cloud:** `config/cloud` is `config/edge` changed for an AKS cluster: Let's Encrypt instead of the kind CA, a public hostname from Azure (`<label>.<region>.cloudapp.azure.com`, free, no domain to buy), the image from ghcr.io, a real provider instead of fakellm, and the two proxy replicas spread over nodes. Its `kustomization.yaml` lists every step, and every value to change is marked `change-me`. `make e2e` checks it with a server dry run; it has not run on a real cloud cluster yet.
+
 ---
 
 ## Agents, keys and budgets

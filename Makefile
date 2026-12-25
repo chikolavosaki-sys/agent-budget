@@ -140,6 +140,7 @@ e2e: build ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, Graf
 	KUBECTL="$(KUBECTL_KIND)" hack/check-podsecurity.sh
 	KUBECTL="$(KUBECTL_KIND)" GRAFANA_PATH=/grafana hack/check-grafana.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-edge.sh
+	$(KUBECTL_KIND) apply --dry-run=server -k config/cloud >/dev/null && echo "ok   config/cloud is accepted by the API server (dry run)"
 	hack/prove-m5.sh
 
 edge-install: $(KUBECTL) ## Install Envoy Gateway and cert-manager into kind (needs helm), and the kind GatewayClass

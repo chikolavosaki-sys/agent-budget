@@ -1,0 +1,8 @@
+# The public hostname, on both listeners. CHANGE both lines to
+# <your label>.<region>.cloudapp.azure.com (see gatewayclass-cloud.yaml).
+- op: replace
+  path: /spec/listeners/0/hostname
+  value: change-me.example.com
+- op: replace
+  path: /spec/listeners/1/hostname
+  value: change-me.example.com

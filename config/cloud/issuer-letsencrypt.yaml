@@ -1,0 +1,24 @@
+# Let's Encrypt (free, trusted by every browser) instead of the kind CA.
+# cert-manager proves we own the hostname with HTTP-01: it adds a temporary
+# HTTPRoute on the Gateway's port 80 listener that answers
+# /.well-known/acme-challenge/<token>; an exact path wins over the
+# https-redirect route. Docs: https://cert-manager.io/docs/configuration/acme/http01/
+# No e-mail: it is optional for Let's Encrypt, so nothing personal is stored.
+# Trying things out? Use the staging server first (its certificates are not
+# trusted, but its rate limits are much higher):
+#   https://acme-staging-v02.api.letsencrypt.org/directory
+- op: replace
+  path: /spec
+  value:
+    acme:
+      server: https://acme-v02.api.letsencrypt.org/directory
+      privateKeySecretRef:
+        name: letsencrypt-account-key
+      solvers:
+        - http01:
+            gatewayHTTPRoute:
+              parentRefs:
+                - group: gateway.networking.k8s.io
+                  kind: Gateway
+                  name: agent-budget
+                  sectionName: http

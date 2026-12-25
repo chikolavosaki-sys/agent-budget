@@ -1,0 +1,25 @@
+# The proxy in the cloud: a real model, the image from ghcr.io, and the two
+# replicas on different nodes when there are two (one node failing then
+# leaves one replica serving).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-budget-proxy
+spec:
+  template:
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: agent-budget-proxy
+      containers:
+        - name: proxy
+          imagePullPolicy: IfNotPresent # tags sha-... never change
+          env:
+            - name: UPSTREAM_URL
+              value: https://change-me.example.com # CHANGE: your OpenAI-compatible provider

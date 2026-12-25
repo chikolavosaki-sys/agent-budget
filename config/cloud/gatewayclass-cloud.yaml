@@ -1,0 +1,34 @@
+# Cluster-wide pieces for the front door on AKS (Azure), applied once by hand:
+#   kubectl apply -f config/cloud/gatewayclass-cloud.yaml
+# (after Envoy Gateway is installed; not in the kustomization: no namespace).
+#
+# Same GatewayClass name as on kind, but Envoy gets a LoadBalancer Service:
+# Azure gives it a public IP, and the annotation asks Azure for a free DNS
+# name, <label>.<region>.cloudapp.azure.com. The label must be unique in the
+# region. Docs: https://learn.microsoft.com/azure/aks/static-ip
+# A LoadBalancer's public IP uses Azure credit while it exists.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: agent-budget
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: agent-budget-cloud
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: agent-budget-cloud
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: LoadBalancer
+        annotations:
+          service.beta.kubernetes.io/azure-dns-label-name: change-me # CHANGE: your label

@@ -5,7 +5,9 @@
 #   docker run --rm -p 9090:9090 --entrypoint /fakellm agent-budget:dev
 
 # ---- Stage 1: build (big image with the Go compiler) ----
-FROM golang:1.26-trixie AS build
+# 1.27 = the newest 1.27.x patch when the image is built, so it gets Go's
+# security fixes (govulncheck in CI checks the same version).
+FROM golang:1.27-trixie AS build
 WORKDIR /src
 
 # Dependencies first: this layer stays cached until go.mod or go.sum change,

@@ -92,7 +92,7 @@ Format:
 - Options considered: downgrade Go / upgrade golangci-lint / skip lint.
 - Decision: keep the `go 1.26.0` directive (works on any Go ≥ 1.26), upgrade golangci-lint to 2.15.0; CI pins the same version.
 - Why: no feature from 1.27 is needed; upgrading the linter is cheap. Makefile accepts `GOLANGCI_LINT=path` for a non-default binary.
-- Status: accepted
+- Status: accepted; since 2026-12-25 CI and the Docker image build with the newest Go 1.27 patch (`1.27.x`, `golang:1.27-trixie`): govulncheck found 42 standard-library vulnerabilities in code we call with Go 1.26.0, all fixed in later patches. `go 1.26.0` stays as the minimum.
 
 ## D-003: College project scope — drop CNCF-style process (2026-11-19)
 - Context: the project was first set up to CNCF standards (DCO sign-off, mandatory design proposals, community files).

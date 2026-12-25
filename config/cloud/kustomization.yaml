@@ -21,7 +21,7 @@ resources:
 images:
   - name: agent-budget
     newName: ghcr.io/chikolavosaki-sys/agent-budget
-    newTag: sha-ec6e506333f8 # an image CI pushed; bump it to deploy a newer commit
+    newTag: sha-327d7c94fa71 # an image CI pushed; bump it to deploy a newer commit
 patches:
   - path: remove-kind-only.yaml
   - path: proxy.yaml

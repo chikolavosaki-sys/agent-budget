@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -37,6 +36,34 @@ var (
 	ErrReservationExpired = errors.New("reservation expired before it was settled")
 )
 
+// Period says when a team's budget, and its agents' own budgets, start again
+// from zero (D-014). Periods follow the UTC calendar, like a bill.
+type Period string
+
+// The periods a budget can have.
+const (
+	PeriodNone  Period = ""      // never: the budget is spent once
+	PeriodDay   Period = "Day"   // every day at 00:00 UTC
+	PeriodMonth Period = "Month" // on the 1st of every month at 00:00 UTC
+)
+
+// window returns what the meter adds to counter names during the period
+// that contains t ("@2026-12-27", "@2026-12"), and when that period ends.
+// For PeriodNone both are empty: the counters keep their plain names.
+func window(p Period, t time.Time) (suffix string, resetsAt time.Time) {
+	t = t.UTC()
+	switch p {
+	case PeriodDay:
+		start := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		return "@" + start.Format(time.DateOnly), start.AddDate(0, 0, 1)
+	case PeriodMonth:
+		start := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+		return "@" + start.Format("2006-01"), start.AddDate(0, 1, 0)
+	default:
+		return "", time.Time{}
+	}
+}
+
 // AgentBudget says which team an agent belongs to and, optionally, how many
 // tokens the agent itself may use.
 type AgentBudget struct {
@@ -46,8 +73,9 @@ type AgentBudget struct {
 
 // Config is everything the meter needs to know at start.
 type Config struct {
-	Teams  map[string]int64       // team name → token limit
-	Agents map[string]AgentBudget // agent name → team and optional own limit
+	Teams   map[string]int64       // team name → token limit
+	Periods map[string]Period      // team name → when it refills; missing = never
+	Agents  map[string]AgentBudget // agent name → team and optional own limit
 }
 
 // Usage is a point-in-time view of one budget holder (a team or an agent).
@@ -58,6 +86,9 @@ type Usage struct {
 	Reserved  int64  `json:"reserved"`            // held for requests still running
 	Limit     *int64 `json:"limit,omitempty"`     // nil for agents without their own budget
 	Remaining *int64 `json:"remaining,omitempty"` // limit - used - reserved; nil when Limit is nil
+	// ResetsAt is when the numbers above start again from zero; nil when the
+	// team's budget has no period.
+	ResetsAt *time.Time `json:"resetsAt,omitempty"`
 }
 
 // Snapshot is the usage of every team and every agent.
@@ -75,6 +106,7 @@ type Meter struct {
 	// Limits: replaced as a whole by Update, never changed in place, so a
 	// reader may keep using the maps it got after unlocking.
 	teamLimit  map[string]int64
+	teamPeriod map[string]Period // only teams whose budget refills
 	agentTeam  map[string]string
 	agentLimit map[string]int64 // only agents with their own budget
 
@@ -82,6 +114,7 @@ type Meter struct {
 	// does not forget what was spent or what running requests hold.
 	store   Store
 	holdTTL time.Duration
+	now     func() time.Time // the clock that decides the period; tests replace it
 }
 
 // Reservation holds tokens for one request until Settle. MaxOutput is how
@@ -89,10 +122,12 @@ type Meter struct {
 type Reservation struct {
 	MaxOutput int64
 	id        string // the store's hold
-	agent     string
-	team      string // the team at reserve time, so Settle frees the same one
-	tokens    int64  // input estimate + MaxOutput
-	settled   atomic.Bool
+	agent     string // the agent's name, for messages
+	// The counter names at reserve time (team and period included), so Settle
+	// charges the same team and the same period even if either changed since.
+	agentKey, teamKey string
+	tokens            int64 // input estimate + MaxOutput
+	settled           atomic.Bool
 }
 
 // New returns a Meter for cfg. Every agent's team must have a budget.
@@ -105,7 +140,7 @@ func NewWithStore(cfg Config, store Store, holdTTL time.Duration) (*Meter, error
 	if holdTTL <= 0 {
 		holdTTL = DefaultHoldTTL
 	}
-	m := &Meter{store: store, holdTTL: holdTTL}
+	m := &Meter{store: store, holdTTL: holdTTL, now: time.Now}
 	if err := m.Update(cfg); err != nil {
 		return nil, err
 	}
@@ -119,10 +154,19 @@ func (m *Meter) Update(cfg Config) error {
 	// Build the new maps first, without the lock, so a bad config cannot
 	// leave the meter half-updated.
 	teamLimit := make(map[string]int64, len(cfg.Teams))
+	teamPeriod := make(map[string]Period)
 	agentTeam := make(map[string]string, len(cfg.Agents))
 	agentLimit := make(map[string]int64)
 	for team, limit := range cfg.Teams {
 		teamLimit[team] = limit
+	}
+	for team, p := range cfg.Periods {
+		switch {
+		case p != PeriodNone && p != PeriodDay && p != PeriodMonth:
+			return fmt.Errorf("team %q: unknown period %q (want %q or %q)", team, p, PeriodDay, PeriodMonth)
+		case p != PeriodNone:
+			teamPeriod[team] = p
+		}
 	}
 	for agent, b := range cfg.Agents {
 		if _, ok := teamLimit[b.Team]; !ok {
@@ -136,8 +180,21 @@ func (m *Meter) Update(cfg Config) error {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.teamLimit, m.agentTeam, m.agentLimit = teamLimit, agentTeam, agentLimit
+	m.teamLimit, m.teamPeriod, m.agentTeam, m.agentLimit = teamLimit, teamPeriod, agentTeam, agentLimit
 	return nil
+}
+
+// keys returns the counter names of agent and team for the period that
+// contains now, when that period ends (zero: never), and until when the
+// store must keep the counters (zero: forever).
+func (m *Meter) keys(agent, team string, p Period, now time.Time) (agentKey, teamKey string, resetsAt, keepUntil time.Time) {
+	suffix, resetsAt := window(p, now)
+	if !resetsAt.IsZero() {
+		// Keep a finished period long enough for its last holds to be settled
+		// or swept (they live at most holdTTL), and for late readers.
+		keepUntil = resetsAt.Add(max(24*time.Hour, 2*m.holdTTL))
+	}
+	return agent + suffix, team + suffix, resetsAt, keepUntil
 }
 
 // Record charges tokens to the agent and its team directly, without a
@@ -146,11 +203,13 @@ func (m *Meter) Update(cfg Config) error {
 func (m *Meter) Record(ctx context.Context, agent string, tokens int64) error {
 	m.mu.RLock()
 	team, ok := m.agentTeam[agent]
+	period := m.teamPeriod[team]
 	m.mu.RUnlock()
 	if !ok || tokens <= 0 {
 		return nil
 	}
-	if err := m.store.Charge(ctx, agent, team, tokens); err != nil {
+	agentKey, teamKey, _, _ := m.keys(agent, team, period, m.now())
+	if err := m.store.Charge(ctx, agentKey, teamKey, tokens); err != nil {
 		return fmt.Errorf("agent %q: %w: %w", agent, ErrStoreUnavailable, err)
 	}
 	return nil
@@ -171,9 +230,10 @@ func (m *Meter) Reserve(ctx context.Context, agent string, input, maxOutput int6
 	input, maxOutput = max(input, 0), max(maxOutput, 0) // never trust negative numbers
 	m.mu.RLock()
 	team, known := m.agentTeam[agent]
+	period := m.teamPeriod[team]
 	req := Request{
 		ID: rand.Text(), Expires: time.Now().Add(m.holdTTL),
-		Agent: agent, Team: team, TeamLimit: m.teamLimit[team], Input: input, MaxOutput: maxOutput,
+		TeamLimit: m.teamLimit[team], Input: input, MaxOutput: maxOutput,
 	}
 	if limit, ok := m.agentLimit[agent]; ok {
 		req.AgentLimit = &limit
@@ -182,29 +242,31 @@ func (m *Meter) Reserve(ctx context.Context, agent string, input, maxOutput int6
 	if !known {
 		return nil, fmt.Errorf("agent %q: %w", agent, ErrUnknownAgent)
 	}
+	req.Agent, req.Team, _, req.KeepUntil = m.keys(agent, team, period, m.now())
 
 	res, err := m.store.Reserve(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("agent %q: %w: %w", agent, ErrStoreUnavailable, err)
 	}
 	if !res.OK {
-		return nil, refusal(req, res)
+		return nil, refusal(agent, team, req.Input, res)
 	}
-	return &Reservation{MaxOutput: res.MaxOutput, id: req.ID, agent: agent, team: team, tokens: res.Held}, nil
+	return &Reservation{MaxOutput: res.MaxOutput, id: req.ID, agent: agent,
+		agentKey: req.Agent, teamKey: req.Team, tokens: res.Held}, nil
 }
 
 // refusal builds the error for a refused Reserve. It names the budget that
 // ran out, so its owner knows where to look.
-func refusal(req Request, res Result) error {
-	who := fmt.Sprintf("agent %q: team %q", req.Agent, req.Team)
+func refusal(agent, team string, input int64, res Result) error {
+	who := fmt.Sprintf("agent %q: team %q", agent, team)
 	if res.ByAgent {
-		who = fmt.Sprintf("agent %q", req.Agent)
+		who = fmt.Sprintf("agent %q", agent)
 	}
 	switch {
 	case res.Left <= 0:
 		return fmt.Errorf("%s has no tokens left: %w", who, ErrOverBudget)
-	case req.Input > res.Left:
-		return fmt.Errorf("%s has only %d tokens left, the prompt needs about %d: %w", who, res.Left, req.Input, ErrOverBudget)
+	case input > res.Left:
+		return fmt.Errorf("%s has only %d tokens left, the prompt needs about %d: %w", who, res.Left, input, ErrOverBudget)
 	default:
 		return fmt.Errorf("%s has no tokens left for an answer: %w", who, ErrOverBudget)
 	}
@@ -220,7 +282,7 @@ func (m *Meter) Settle(ctx context.Context, r *Reservation, actual int64) error 
 	if r == nil || !r.settled.CompareAndSwap(false, true) {
 		return nil // nil, or already settled
 	}
-	released, err := m.store.Settle(ctx, r.id, r.agent, r.team, actual)
+	released, err := m.store.Settle(ctx, r.id, r.agentKey, r.teamKey, actual)
 	if err != nil {
 		return fmt.Errorf("agent %q: settle %d tokens: %w: %w", r.agent, r.tokens, ErrStoreUnavailable, err)
 	}
@@ -244,10 +306,35 @@ func (m *Meter) Sweep(ctx context.Context, now time.Time) (int, error) {
 // Snapshot returns the usage of every team and every agent, sorted by name.
 func (m *Meter) Snapshot(ctx context.Context) (Snapshot, error) {
 	m.mu.RLock()
-	teamLimit, agentTeam, agentLimit := m.teamLimit, m.agentTeam, m.agentLimit
+	teamLimit, teamPeriod, agentTeam, agentLimit := m.teamLimit, m.teamPeriod, m.agentTeam, m.agentLimit
 	m.mu.RUnlock()
 
-	counts, err := m.store.Counts(ctx, slices.Collect(maps.Keys(agentTeam)), slices.Collect(maps.Keys(teamLimit)))
+	// The counter names of the current period, and when it ends, per team.
+	now := m.now()
+	type current struct {
+		key      string
+		resetsAt *time.Time
+	}
+	teamNow := make(map[string]current, len(teamLimit))
+	teamKeys := make([]string, 0, len(teamLimit))
+	for team := range teamLimit {
+		_, key, resetsAt, _ := m.keys("", team, teamPeriod[team], now)
+		c := current{key: key}
+		if !resetsAt.IsZero() {
+			c.resetsAt = &resetsAt
+		}
+		teamNow[team] = c
+		teamKeys = append(teamKeys, key)
+	}
+	agentKey := make(map[string]string, len(agentTeam))
+	agentKeys := make([]string, 0, len(agentTeam))
+	for agent, team := range agentTeam {
+		key, _, _, _ := m.keys(agent, team, teamPeriod[team], now)
+		agentKey[agent] = key
+		agentKeys = append(agentKeys, key)
+	}
+
+	counts, err := m.store.Counts(ctx, agentKeys, teamKeys)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
 	}
@@ -256,16 +343,20 @@ func (m *Meter) Snapshot(ctx context.Context) (Snapshot, error) {
 		Agents: make([]Usage, 0, len(agentTeam)),
 	}
 	for team, limit := range teamLimit {
-		c := counts.Teams[team]
-		s.Teams = append(s.Teams, usage(team, "", c.Used, c.Reserved, &limit))
+		c := counts.Teams[teamNow[team].key]
+		u := usage(team, "", c.Used, c.Reserved, &limit)
+		u.ResetsAt = teamNow[team].resetsAt
+		s.Teams = append(s.Teams, u)
 	}
 	for agent, team := range agentTeam {
 		var limit *int64
 		if l, ok := agentLimit[agent]; ok {
 			limit = &l
 		}
-		c := counts.Agents[agent]
-		s.Agents = append(s.Agents, usage(agent, team, c.Used, c.Reserved, limit))
+		c := counts.Agents[agentKey[agent]]
+		u := usage(agent, team, c.Used, c.Reserved, limit)
+		u.ResetsAt = teamNow[team].resetsAt
+		s.Agents = append(s.Agents, u)
 	}
 	byName := func(a, b Usage) int { return cmp.Compare(a.Name, b.Name) }
 	slices.SortFunc(s.Teams, byName)

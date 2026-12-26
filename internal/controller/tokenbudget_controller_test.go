@@ -216,6 +216,47 @@ func TestControllerWithEnvtest(t *testing.T) {
 		}
 	})
 
+	t.Run("a daily budget shows when it refills", func(t *testing.T) {
+		daily := &budgetv1.TokenBudget{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "daily"},
+			Spec: budgetv1.TokenBudgetSpec{
+				Limit:  500,
+				Period: budgetv1.PeriodDay,
+				Agents: []budgetv1.AgentSpec{{Name: "demo-bot", Owner: "demo", KeySHA256: agents.HashKey("key-daily")}},
+			},
+		}
+		if err := k8s.Create(ctx, daily); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, func() error {
+			st := get("daily").Status
+			if st.ResetsAt == nil {
+				return errors.New("status.resetsAt is not set")
+			}
+			now := time.Now().UTC()
+			if wait := st.ResetsAt.Sub(now); wait <= 0 || wait > 24*time.Hour {
+				return fmt.Errorf("resetsAt %s is not within the next 24 h of %s", st.ResetsAt.UTC(), now)
+			}
+			return nil
+		})
+		if c := ready(get("payments")); c == nil {
+			t.Fatal("payments lost its Ready condition")
+		}
+		if st := get("payments").Status; st.ResetsAt != nil {
+			t.Errorf("payments has no period but resetsAt = %s", st.ResetsAt)
+		}
+	})
+
+	t.Run("Kubernetes rejects an unknown period", func(t *testing.T) {
+		bad := &budgetv1.TokenBudget{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "weekly"},
+			Spec:       budgetv1.TokenBudgetSpec{Limit: 1, Period: "Weekly"},
+		}
+		if err := k8s.Create(ctx, bad); !apierrors.IsInvalid(err) {
+			t.Fatalf("Create = %v, want an Invalid error", err)
+		}
+	})
+
 	t.Run("deleting a TokenBudget removes its keys and frees them", func(t *testing.T) {
 		if err := k8s.Delete(ctx, get("payments")); err != nil {
 			t.Fatal(err)

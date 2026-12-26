@@ -79,7 +79,7 @@ func BuildPlan(items []budgetv1.TokenBudget) Plan {
 			continue
 		}
 
-		plan.File.Teams = append(plan.File.Teams, agents.Team{Name: team, Budget: tb.Spec.Limit})
+		plan.File.Teams = append(plan.File.Teams, agents.Team{Name: team, Budget: tb.Spec.Limit, Period: string(tb.Spec.Period)})
 		for _, a := range tb.Spec.Agents {
 			id := AgentID(tb.Namespace, a.Name)
 			agentOwner[id] = team

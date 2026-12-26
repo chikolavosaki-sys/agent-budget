@@ -18,3 +18,22 @@ spec:
         - limit:
             requests: 20
             unit: Second
+---
+# The playground is open to anyone: at most 10 requests per second on it, per
+# Envoy pod (a page load is 4 requests). Its daily budget caps the cost; the
+# proxy also answers at most 4 questions at a time per pod.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: playground-rate-limit
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: playground
+  rateLimit:
+    local:
+      rules:
+        - limit:
+            requests: 10
+            unit: Second

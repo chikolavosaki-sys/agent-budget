@@ -41,6 +41,28 @@ spec:
       timeouts:
         request: 10m
 ---
+# The public demo page (D-015): no GitHub login, like /v1. Its own budget
+# (a daily TokenBudget) limits what visitors can spend.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: playground
+spec:
+  parentRefs:
+    - name: agent-budget
+      sectionName: https
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /playground
+      backendRefs:
+        - name: agent-budget-proxy
+          port: 8080
+      # A reasoning model can think for a while before it answers.
+      timeouts:
+        request: 2m
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

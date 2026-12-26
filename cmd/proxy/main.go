@@ -32,6 +32,14 @@
 //	DEFAULT_MAX_TOKENS answer cap reserved for requests that set none
 //	                  (default 4096); like every cap, it is shortened to
 //	                  what is left in the budget
+//	PLAYGROUND_KEY    virtual key of the agent that answers the public demo page
+//	                  at /playground/ (empty = no playground); needs budgets
+//	PLAYGROUND_MODEL  model the playground asks (default "demo")
+//	PLAYGROUND_MAX_ANSWER_TOKENS
+//	                  answer cap per playground question, reasoning included
+//	                  (default 800)
+//	PLAYGROUND_REASONING_EFFORT
+//	                  sent as reasoning_effort when set, e.g. "low"
 //	OTEL_EXPORTER_OTLP_ENDPOINT
 //	                  where to send traces over OTLP/HTTP, for example
 //	                  http://jaeger:4318 (empty = no traces); the other
@@ -39,7 +47,8 @@
 //
 // Endpoints besides the proxied API: GET /healthz (the process is alive),
 // GET /readyz (503 until a budget config is loaded), GET /budgets (usage),
-// GET /metrics (token counters for Prometheus).
+// GET /metrics (token counters for Prometheus), and with PLAYGROUND_KEY the
+// public demo page at /playground/.
 package main
 
 import (
@@ -61,6 +70,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/chikolavosaki-sys/agent-budget/internal/agents"
+	"github.com/chikolavosaki-sys/agent-budget/internal/playground"
 	"github.com/chikolavosaki-sys/agent-budget/internal/proxy"
 	"github.com/chikolavosaki-sys/agent-budget/internal/state"
 	"github.com/chikolavosaki-sys/agent-budget/internal/telemetry"
@@ -171,6 +181,7 @@ func run() error {
 	}
 	ready := func() bool { return true } // file and watch-only modes are ready at once
 	var mgr manager.Manager              // set only in Kubernetes mode
+	var live *state.State                // the enforced budgets; nil in watch-only mode
 
 	switch md {
 	case modeWatchOnly:
@@ -187,7 +198,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		live := state.NewWithMeter(counter)
+		live = state.NewWithMeter(counter)
 		if err := live.Apply(f); err != nil {
 			return fmt.Errorf("agents file %s: %w", path, err)
 		}
@@ -200,7 +211,7 @@ func run() error {
 	case modeKubernetes:
 		// Starts empty: every key gets 401 (fail closed) and /readyz says 503
 		// until the controller has applied the TokenBudgets once.
-		live := state.NewWithMeter(counter)
+		live = state.NewWithMeter(counter)
 		if mgr, err = newKubernetesManager(logger, live); err != nil {
 			return err
 		}
@@ -217,6 +228,14 @@ func run() error {
 		return err
 	}
 	mux.Handle("/", p)
+	pg, err := newPlayground(os.Getenv, md, p, live, logger)
+	if err != nil {
+		return err
+	}
+	if pg != nil {
+		mux.Handle("/playground", pg)
+		mux.Handle("/playground/", pg)
+	}
 
 	srv := newHTTPServer(listenAddr, mux)
 
@@ -314,6 +333,25 @@ func budgetsHandler(s *state.State) http.Handler {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(snap)
 	})
+}
+
+// newPlayground returns the public demo page when PLAYGROUND_KEY is set
+// (D-015), or nil. Its questions go through api, the proxy, like any agent's.
+func newPlayground(getenv func(string) string, md mode, api http.Handler, live *state.State, logger *slog.Logger) (http.Handler, error) {
+	cfg, ok, err := playground.ParseConfig(getenv)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if md == modeWatchOnly || live == nil {
+		return nil, errors.New("PLAYGROUND_KEY needs budgets: set AGENTS_FILE or BUDGET_SOURCE=kubernetes too")
+	}
+	h, err := playground.New(cfg, api, live, logger)
+	if err != nil {
+		return nil, err
+	}
+	logger.Info("playground on /playground/", slog.String("model", cfg.Model),
+		slog.Int64("max_answer_tokens", h.MaxAnswerTokens()))
+	return h, nil
 }
 
 // parseDefaultMaxTokens reads DEFAULT_MAX_TOKENS; empty means the default.

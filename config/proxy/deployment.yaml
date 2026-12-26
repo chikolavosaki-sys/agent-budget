@@ -47,6 +47,15 @@ spec:
                   name: agent-budget-upstream
                   key: api-key
                   optional: true
+            # The public demo page /playground/ (D-015) answers as the agent
+            # whose virtual key is in this Secret; hack/playground-setup.sh
+            # makes it. No Secret, no playground.
+            - name: PLAYGROUND_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: agent-budget-playground
+                  key: key
+                  optional: true
             - name: BUDGET_STORE
               value: valkey
             - name: VALKEY_ADDR

@@ -5,7 +5,7 @@
 # Demo keys only — make real ones with `proxy keygen`.
 #
 #   kubectl apply -f config/samples/tokenbudgets.yaml
-#   kubectl get tokenbudgets        # or: kubectl get tb
+#   kubectl get tokenbudgets        # or: kubectl get tb (shows the Period column)
 apiVersion: budget.agentbudget.dev/v1alpha1
 kind: TokenBudget
 metadata:
@@ -29,6 +29,7 @@ metadata:
   namespace: default
 spec:
   limit: 1000
+  period: Month   # starts again from 0 on the 1st of every month (UTC); payments never refills
   agents:
     - name: search-bot
       owner: search-lead

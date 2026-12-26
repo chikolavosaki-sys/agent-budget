@@ -20,6 +20,14 @@ func TestParseUsage(t *testing.T) {
 			want: Usage{Model: "llama3.2", InputTokens: 12, OutputTokens: 34},
 		},
 		{
+			// The usage object Amazon Bedrock (gpt-oss-20b) returned on 2026-12-26:
+			// a nested prompt_tokens_details object must not confuse the parser.
+			name: "amazon bedrock",
+			body: `{"model":"openai.gpt-oss-20b","choices":[{"message":{"content":"hi"}}],
+			        "usage":{"completion_tokens":103,"prompt_tokens":74,"prompt_tokens_details":{"audio_tokens":0,"cached_tokens":32},"total_tokens":177}}`,
+			want: Usage{Model: "openai.gpt-oss-20b", InputTokens: 74, OutputTokens: 103},
+		},
+		{
 			name: "zero tokens",
 			body: `{"model":"m","usage":{"prompt_tokens":0,"completion_tokens":0}}`,
 			want: Usage{Model: "m"},

@@ -39,6 +39,10 @@ type Request struct {
 	TeamLimit   int64
 	Input       int64 // estimated prompt tokens, never negative
 	MaxOutput   int64 // longest answer asked for, never negative
+	// KeepUntil: the agent's and team's counters may be deleted after this
+	// time (their budget period is long over, D-014). Zero: keep them forever.
+	// A store without expiry may ignore it.
+	KeepUntil time.Time
 }
 
 // Result says what Reserve decided.

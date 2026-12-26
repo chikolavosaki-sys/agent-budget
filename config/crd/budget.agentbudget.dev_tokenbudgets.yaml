@@ -20,6 +20,9 @@ spec:
     - jsonPath: .spec.limit
       name: Limit
       type: integer
+    - jsonPath: .spec.period
+      name: Period
+      type: string
     - jsonPath: .status.used
       name: Used
       type: integer
@@ -102,6 +105,15 @@ spec:
                 format: int64
                 minimum: 0
                 type: integer
+              period:
+                description: |-
+                  Period makes the team's budget, and its agents' own limits, start again
+                  from zero every Day or every Month (UTC). If it is not set, the budget
+                  never refills. Changing it starts the counters from zero.
+                enum:
+                - Day
+                - Month
+                type: string
             required:
             - limit
             type: object
@@ -196,6 +208,12 @@ spec:
                 description: Remaining is Limit - Used, never below zero.
                 format: int64
                 type: integer
+              resetsAt:
+                description: |-
+                  ResetsAt is when Used starts again from zero; only set when the budget
+                  has a period.
+                format: date-time
+                type: string
               used:
                 description: Used is the number of tokens the team has used so far.
                 format: int64

@@ -279,6 +279,31 @@ Every term used in this project, in plain words with an everyday analogy. Useful
 
 **Chaos testing** — Breaking things on purpose (killing pods, stopping Valkey) to check that the system behaves as claimed. `hack/prove-m5.sh` does this on kind.
 
+## Budget periods (D-014)
+
+**Budget period** — A budget can start again from zero every day or every month (`period: Day | Month`), counted in **UTC** so every server agrees on when a day starts. The proxy does not reset anything: it puts the date in each counter's name (`payments@2026-12-27`), so a new day simply reads a counter that does not exist yet, which is 0.
+*Analogy:* a new page in the register book every day, with the date at the top — nobody has to rub out yesterday's page.
+
+**Key expiry (TTL)** — Valkey can delete a key by itself at a set time (`PEXPIREAT`). Each dated counter gets an expiry one day after its period ends, so old pages throw themselves away.
+*Analogy:* a bus ticket that is only valid until the end of the day.
+
+**Injectable clock** — Code that asks "what time is it?" through a field it was given (`now func() time.Time`) instead of the system clock, so a test can jump to 23:59:59 and then past midnight in a millisecond.
+*Analogy:* a stage clock the director can set to any time for a scene.
+
+## The playground (D-015)
+
+**XSS (cross-site scripting)** — An attack where text from someone else (here: a model's answer) is put into a page as HTML, so a hidden `<script>` in it runs in the visitor's browser. The playground only ever sets text with `textContent`, which shows `<script>` as plain characters, and a test fails if the page's script uses `innerHTML`.
+*Analogy:* reading a letter out loud versus doing whatever the letter says.
+
+**Content-Security-Policy (CSP)** — A response header that tells the browser which scripts and styles a page may load. Ours allows only the playground's own files, so even injected markup could not run a script from anywhere else.
+*Analogy:* a guest list at the door: anyone not on it is not let in, whatever they claim.
+
+**In-process call** — The playground does not open a network connection to the proxy; it hands a request straight to the proxy's handler inside the same program. Every check still runs, with no network hop.
+*Analogy:* passing a form to the clerk at the next desk instead of posting it to the same office.
+
+**Semaphore** — A fixed number of slots; work must take a slot before it starts and give it back after. The playground has 4 slots per pod, so a crowd cannot make one small machine answer 100 questions at once.
+*Analogy:* a restaurant with 4 tables: the fifth group is told to come back in a few minutes.
+
 ## The front door (M6)
 
 **Ingress / Gateway API** — Kubernetes objects that say how traffic from outside the cluster reaches Services inside: which hostname and path go to which Service. *Gateway API* is the newer, richer successor of *Ingress*. A **Gateway** is the entrance (its ports and certificates); an **HTTPRoute** is a rule like "`/v1` goes to the proxy".

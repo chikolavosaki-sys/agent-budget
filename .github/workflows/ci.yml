@@ -48,6 +48,8 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+      - name: Every config/ overlay renders (kustomize)
+        run: make check-manifests
       - name: Known vulnerabilities (govulncheck)
         # Fails when a known vulnerability (Go vulnerability database) is in
         # code we really call, including the Go standard library.

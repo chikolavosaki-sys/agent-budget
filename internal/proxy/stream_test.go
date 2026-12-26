@@ -147,6 +147,14 @@ func TestUsageStreamReader(t *testing.T) {
 		{name: "no usage chunk", stream: sseStream("\n", false), wantFound: false},
 		{name: "huge line is skipped", stream: huge + sseStream("\n", true), wantFound: true},
 		{
+			// Bedrock's last chunk: choices [] and the usage object as Bedrock
+			// returns it (nested prompt_tokens_details), then [DONE].
+			name: "amazon bedrock usage chunk",
+			stream: strings.TrimSuffix(sseStream("\n", false), "data: [DONE]\n\n") +
+				`data: {"model":"fake-model","choices":[],"usage":{"completion_tokens":34,"prompt_tokens":12,"prompt_tokens_details":{"audio_tokens":0,"cached_tokens":8},"total_tokens":46}}` + "\n\ndata: [DONE]\n\n",
+			wantFound: true,
+		},
+		{
 			name:      "last line without newline",
 			stream:    `data: {"model":"fake-model","usage":{"prompt_tokens":12,"completion_tokens":34}}`,
 			wantFound: true,

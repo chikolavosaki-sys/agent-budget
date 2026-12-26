@@ -87,11 +87,15 @@ func (s *State) Snapshot(ctx context.Context) (meter.Snapshot, error) { return s
 // MeterConfig turns a Registry into the limits the meter needs.
 func MeterConfig(r *agents.Registry) meter.Config {
 	cfg := meter.Config{
-		Teams:  make(map[string]int64),
-		Agents: make(map[string]meter.AgentBudget),
+		Teams:   make(map[string]int64),
+		Periods: make(map[string]meter.Period),
+		Agents:  make(map[string]meter.AgentBudget),
 	}
 	for _, t := range r.Teams() {
 		cfg.Teams[t.Name] = t.Budget
+		if t.Period != "" {
+			cfg.Periods[t.Name] = meter.Period(t.Period)
+		}
 	}
 	for _, a := range r.Agents() {
 		cfg.Agents[a.Name] = meter.AgentBudget{Team: a.Team, Limit: a.Budget}

@@ -157,6 +157,10 @@ func desiredStatus(tb *budgetv1.TokenBudget, conflict string, snap meter.Snapsho
 	for _, u := range snap.Teams {
 		if u.Name == team {
 			st.Used = u.Used
+			if u.ResetsAt != nil {
+				resetsAt := metav1.NewTime(*u.ResetsAt)
+				st.ResetsAt = &resetsAt
+			}
 		}
 	}
 	st.Remaining = max(0, tb.Spec.Limit-st.Used)

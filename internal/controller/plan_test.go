@@ -34,6 +34,19 @@ func agent(name, key string) budgetv1.AgentSpec {
 	return budgetv1.AgentSpec{Name: name, Owner: "o", KeySHA256: agents.HashKey(key)}
 }
 
+func TestBuildPlanKeepsPeriod(t *testing.T) {
+	daily := budget("pay", "daily", 0, 100, agent("bot", "k1"))
+	daily.Spec.Period = budgetv1.PeriodDay
+	plan := BuildPlan([]budgetv1.TokenBudget{daily, budget("pay", "forever", 1, 100, agent("bot2", "k2"))})
+	got := map[string]string{}
+	for _, tm := range plan.File.Teams {
+		got[tm.Name] = tm.Period
+	}
+	if got["pay/daily"] != "Day" || got["pay/forever"] != "" {
+		t.Errorf("periods = %v, want pay/daily Day and pay/forever empty", got)
+	}
+}
+
 func TestBuildPlan(t *testing.T) {
 	deleting := budget("ns", "gone", 0, 5, agent("ghost", "k-ghost"))
 	now := metav1.NewTime(t0)

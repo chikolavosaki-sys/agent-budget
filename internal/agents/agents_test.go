@@ -60,6 +60,9 @@ func TestParse(t *testing.T) {
 		{name: "uppercase hash", json: validFile(agentJSON("bot", "pay", "o", strings.ToUpper(h1))), wantErr: "64 lowercase hex"},
 		{name: "shared key", json: validFile(agentJSON("a", "pay", "o", h1) + "," + agentJSON("b", "pay", "o", h1)), wantErr: "already used"},
 		{name: "duplicate agent", json: validFile(agentJSON("a", "pay", "o", h1) + "," + agentJSON("a", "pay", "o", h2)), wantErr: "listed twice"},
+		{name: "daily team budget", json: `{"teams":[{"name":"a","budget":1,"period":"Day"}],"agents":[]}`},
+		{name: "monthly team budget", json: `{"teams":[{"name":"a","budget":1,"period":"Month"}],"agents":[]}`},
+		{name: "unknown period", json: `{"teams":[{"name":"a","budget":1,"period":"Weekly"}],"agents":[]}`, wantErr: "period must be"},
 		{name: "negative agent budget", json: validFile(`{"name":"bot","team":"pay","owner":"o","budget":-5,"key_sha256":"` + h1 + `"}`), wantErr: "budget must be >= 0"},
 	}
 	for _, tt := range tests {

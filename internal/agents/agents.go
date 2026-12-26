@@ -25,6 +25,9 @@ const KeyPrefix = "ab-"
 type Team struct {
 	Name   string `json:"name"`
 	Budget int64  `json:"budget"`
+	// Period: "Day" or "Month" to refill the budget every UTC day or month;
+	// empty = never refills (D-014).
+	Period string `json:"period,omitempty"`
 }
 
 // Agent is one AI agent: who it is, who owns it, and what it may spend.
@@ -165,6 +168,9 @@ func (f *File) validate() error {
 		}
 		if t.Budget < 0 {
 			bad("team %q: budget must be >= 0", t.Name)
+		}
+		if t.Period != "" && t.Period != "Day" && t.Period != "Month" {
+			bad("team %q: period must be \"Day\", \"Month\" or empty, got %q", t.Name, t.Period)
 		}
 		teams[t.Name] = true
 	}

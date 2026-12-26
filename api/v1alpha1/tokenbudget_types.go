@@ -27,11 +27,27 @@ type AgentSpec struct {
 	KeySHA256 string `json:"keySHA256"`
 }
 
+// BudgetPeriod says when a budget starts again from zero.
+// +kubebuilder:validation:Enum=Day;Month
+type BudgetPeriod string
+
+// The periods a TokenBudget can have.
+const (
+	PeriodDay   BudgetPeriod = "Day"   // every day at 00:00 UTC
+	PeriodMonth BudgetPeriod = "Month" // on the 1st of every month at 00:00 UTC
+)
+
 // TokenBudgetSpec is the budget of one team and the agents that spend it.
 type TokenBudgetSpec struct {
 	// Limit is the number of tokens (input + output) the whole team may use.
 	// +kubebuilder:validation:Minimum=0
 	Limit int64 `json:"limit"`
+
+	// Period makes the team's budget, and its agents' own limits, start again
+	// from zero every Day or every Month (UTC). If it is not set, the budget
+	// never refills. Changing it starts the counters from zero.
+	// +optional
+	Period BudgetPeriod `json:"period,omitempty"`
 
 	// Agents that spend this budget.
 	// +listType=map
@@ -57,6 +73,11 @@ type TokenBudgetStatus struct {
 	// +optional
 	Remaining int64 `json:"remaining"`
 
+	// ResetsAt is when Used starts again from zero; only set when the budget
+	// has a period.
+	// +optional
+	ResetsAt *metav1.Time `json:"resetsAt,omitempty"`
+
 	// Agents is the usage of each agent.
 	// +listType=map
 	// +listMapKey=name
@@ -80,6 +101,7 @@ type TokenBudgetStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=tb
 // +kubebuilder:printcolumn:name="Limit",type=integer,JSONPath=`.spec.limit`
+// +kubebuilder:printcolumn:name="Period",type=string,JSONPath=`.spec.period`
 // +kubebuilder:printcolumn:name="Used",type=integer,JSONPath=`.status.used`
 // +kubebuilder:printcolumn:name="Remaining",type=integer,JSONPath=`.status.remaining`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`

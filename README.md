@@ -24,6 +24,67 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 
 > Think of it like the **canteen counter**: you don't walk into the kitchen; you order at the counter. The counter person passes your order on, brings the food back, and writes in a register who ate what. agent-budget is that counter for LLM calls.
 
+## 🎨 In pictures
+
+**The problem, in one look:**
+
+```mermaid
+flowchart LR
+    subgraph WITHOUT["😱 Without agent-budget"]
+        direction LR
+        A1["🤖 Agent stuck<br/>in a loop"] -->|"call after call,<br/>all night"| L1["🧠 AI model"]
+        L1 --> B1["💸 Huge bill next month<br/>Which agent? Nobody knows 🤷"]
+    end
+    subgraph WITH["😌 With agent-budget"]
+        direction LR
+        A2["🤖 Same agent"] --> P2["🛡️ agent-budget<br/>checks the budget<br/>before every call"]
+        P2 -->|"budget left ✅"| L2["🧠 AI model"]
+        P2 -->|"budget used up"| S2["🛑 Stopped: HTTP 429<br/>and you know which agent"]
+    end
+    classDef bad fill:#ffd6d6,stroke:#d33,color:#000
+    classDef us fill:#dbe9ff,stroke:#3366cc,color:#000
+    classDef stop fill:#fff3bf,stroke:#e67700,color:#000
+    classDef model fill:#f3e8ff,stroke:#8e44ad,color:#000
+    class A1,B1 bad
+    class A2,P2 us
+    class S2 stop
+    class L1,L2 model
+```
+
+**A prepaid card for each agent:**
+
+```mermaid
+flowchart LR
+    S["💳 demo-team gets<br/>1,500 tokens"] --> A["✅ 5 questions answered<br/>about 300 tokens each"]
+    A --> B["🛑 Question 6<br/>429: budget used up<br/>the AI is never called, costs $0"]
+    B --> C["🔧 The owner raises the limit<br/>to 3,000 in Kubernetes"]
+    C --> D["✅ Answers again<br/>at once, no restart"]
+    classDef card fill:#dbe9ff,stroke:#3366cc,color:#000
+    classDef ok fill:#d4f7dc,stroke:#2a9d4b,color:#000
+    classDef stop fill:#fff3bf,stroke:#e67700,color:#000
+    class S,C card
+    class A,D ok
+    class B stop
+```
+
+This happened for real on the live AWS install on 26 Dec 2026, with gpt-oss-20b on Amazon Bedrock.
+
+**Who pays?** Every agent belongs to a team and has an owner:
+
+```mermaid
+flowchart TB
+    T["👥 Team: payments<br/>shared budget 10,000 tokens"]
+    T --> I["🤖 invoice-bot<br/>own limit 5,000<br/>owner: payments-lead"]
+    T --> R["🤖 refund-bot<br/>uses the team budget<br/>owner: payments-lead"]
+    I -.->|"stopped when its own 5,000<br/>OR the team's 10,000 runs out"| X["🛑 429"]
+    classDef team fill:#dbe9ff,stroke:#3366cc,color:#000
+    classDef agent fill:#d4f7dc,stroke:#2a9d4b,color:#000
+    classDef stop fill:#fff3bf,stroke:#e67700,color:#000
+    class T team
+    class I,R agent
+    class X stop
+```
+
 ## ✨ What works today (M0 – M6)
 
 - ✅ **Live on the internet**: on one small AWS machine (k3s), with HTTPS from Let's Encrypt, the GitHub login, and a real model — **gpt-oss-20b on Amazon Bedrock** — behind the proxy. An agent's calls are counted and blocked there exactly as on kind (`config/aws`, D-013)
@@ -166,7 +227,17 @@ flowchart LR
     P -- "request, answer capped to what is left" --> LLM["🧠 LLM provider<br/>OpenAI-compatible"]
     P -. "metrics + traces" .-> T["📈 Prometheus · Jaeger"]
     T -.-> G
+    classDef ours fill:#dbe9ff,stroke:#3366cc,color:#000
+    classDef door fill:#ffe8cc,stroke:#e67700,color:#000
+    classDef outside fill:#f3e8ff,stroke:#8e44ad,color:#000
+    classDef see fill:#d4f7dc,stroke:#2a9d4b,color:#000
+    class P,V,C ours
+    class E,O door
+    class A,H,LLM outside
+    class G,T see
 ```
+
+🟦 agent-budget · 🟧 front door · 🟪 outside world · 🟩 dashboards
 
 Envoy and oauth2-proxy are the front door (`config/edge`, M6); without them, agents talk to the proxy directly.
 

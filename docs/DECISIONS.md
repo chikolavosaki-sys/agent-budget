@@ -13,6 +13,16 @@ Format:
 - Status: accepted | superseded by D-<n>
 ```
 
+## D-014: Budget periods — a TokenBudget can refill every day or every month (2026-12-27)
+- Context: a budget never refills. The Playground (a public demo with a shared daily budget) needs one that does, and real teams think in monthly budgets.
+- Options considered:
+  - How to reset: a job that zeroes the counters at midnight (needs a leader, races with running requests, a missed run means no reset) / a sliding window over the last 24 h (fairer, but sums many buckets on every request) / **the period in the counter's name** (a new name starts at 0; nothing to run).
+  - Calendar: **UTC days and months** (like a bill), not the server's local time.
+  - Where it is set: per agent / **per TokenBudget (team)**; the agents' own limits follow it.
+- Decision: an optional `spec.period: Day | Month` on TokenBudget (empty = never refills, as before). The Meter adds the period to the counter names (`…@2026-12-27`, `…@2026-12`). A reservation remembers its names, so Settle and Sweep charge the period it was reserved in. In Valkey, `reserve` sets an expiry on the period's keys (end of the period + 1 day). `status` and `/budgets` show the current period's numbers and `resetsAt`. `period` works in the agents file (`AGENTS_FILE`) too: both reach the meter as the same team config.
+- Why: no background job and no extra call on the hot path; replicas agree on the period without talking to each other. Trade-offs we accept: the proxies' clocks decide the period, so replicas a few milliseconds apart can disagree right at midnight; changing `period` on an existing budget starts from 0; the in-memory store keeps one small entry per old period until restart; Valkey Cluster is still not supported (D-011).
+- Status: accepted
+
 ## D-013: M6 on AWS — one t3.small with k3s, Bedrock gpt-oss-20b behind a locked API key (2026-12-26)
 - Context: D-012 planned AKS on Azure for Students; AWS credit came instead ($100 on the Free plan, no card charge, the account closes on 2027-06-25). M6 needs a public cluster, HTTPS, a login and a real model on that credit.
 - Options considered:

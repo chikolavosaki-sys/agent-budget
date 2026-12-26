@@ -16,9 +16,11 @@ const maxExact = 1 << 53
 // reserveLua is the budget rule of grant(), run inside Valkey so that check
 // and reserve are one atomic step for every proxy replica.
 // On success it also records the hold: a hash {agent, team, held} and its
-// expiry in the holds sorted set.
+// expiry in the holds sorted set, and, for a budget with a period, sets when
+// the agent and team hashes may be deleted.
 // KEYS: agent hash, team hash, holds sorted set, hold hash. ARGV: agent limit
-// ("" = none), team limit, input, max output, hold id, expiry (unix ms).
+// ("" = none), team limit, input, max output, hold id, expiry (unix ms),
+// keep-until (unix ms, "" = forever).
 // Returns {ok, maxOutput, held, left, byAgent}.
 const reserveLua = `
 local a = redis.call('HMGET', KEYS[1], 'used', 'reserved')
@@ -38,6 +40,10 @@ redis.call('HINCRBY', KEYS[1], 'reserved', held)
 redis.call('HINCRBY', KEYS[2], 'reserved', held)
 redis.call('HSET', KEYS[4], 'agent', KEYS[1], 'team', KEYS[2], 'held', held)
 redis.call('ZADD', KEYS[3], ARGV[6], ARGV[5])
+if ARGV[7] ~= '' then
+  redis.call('PEXPIREAT', KEYS[1], ARGV[7])
+  redis.call('PEXPIREAT', KEYS[2], ARGV[7])
+end
 return {1, out, held, left, byAgent}`
 
 // settleLua releases a hold: it frees its tokens and charges actual ones, on
@@ -142,14 +148,17 @@ func (s *ValkeyStore) Reserve(ctx context.Context, req Request) (Result, error) 
 	}
 	ctx, cancel := s.bounded(ctx)
 	defer cancel()
-	agentLimit := ""
+	agentLimit, keepUntil := "", ""
 	if req.AgentLimit != nil {
 		agentLimit = itoa(*req.AgentLimit)
+	}
+	if !req.KeepUntil.IsZero() {
+		keepUntil = itoa(req.KeepUntil.UnixMilli())
 	}
 	v, err := ints(s.reserve.Exec(ctx, s.client,
 		[]string{s.agentKey(req.Agent), s.teamKey(req.Team), s.holdsKey(), s.holdKey(req.ID)},
 		[]string{agentLimit, itoa(req.TeamLimit), itoa(req.Input), itoa(req.MaxOutput),
-			req.ID, itoa(req.Expires.UnixMilli())}), 5)
+			req.ID, itoa(req.Expires.UnixMilli()), keepUntil}), 5)
 	if err != nil {
 		return Result{}, fmt.Errorf("valkey reserve: %w", err)
 	}

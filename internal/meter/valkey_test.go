@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/valkey-io/valkey-go"
 )
@@ -49,6 +50,52 @@ func TestValkeyStoreIsUsed(t *testing.T) {
 	got, err := store.client.Do(t.Context(), store.client.B().Hget().Key(store.teamKey("pay")).Field("used").Build()).AsInt64()
 	if err != nil || got != 12 {
 		t.Errorf("Valkey hash %s used = %d (%v), want 12", store.teamKey("pay"), got, err)
+	}
+}
+
+// A budget with a period: its counters in Valkey get an expiry one day after
+// the period ends (D-014), so old periods clean themselves up. A budget
+// without a period keeps its counters forever.
+func TestValkeyPeriodKeysExpire(t *testing.T) {
+	store, ok := newTestStore(t).(*ValkeyStore)
+	if !ok {
+		t.Skip("VALKEY_ADDR is not set")
+	}
+	m, err := NewWithStore(Config{
+		Teams:   map[string]int64{"pay": 100, "ops": 100},
+		Periods: map[string]Period{"pay": PeriodDay},
+		Agents:  map[string]AgentBudget{"bot": {Team: "pay"}, "admin": {Team: "ops"}},
+	}, store, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range []string{"bot", "admin"} {
+		r, err := m.Reserve(t.Context(), agent, 5, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settle(t, m, r, 5)
+	}
+
+	suffix, resetsAt := window(PeriodDay, time.Now())
+	want := resetsAt.Add(24 * time.Hour).UnixMilli()
+	expiry := func(key string) int64 {
+		t.Helper()
+		ms, err := store.client.Do(t.Context(), store.client.B().Arbitrary("PEXPIRETIME").Keys(key).Build()).AsInt64()
+		if err != nil {
+			t.Fatalf("PEXPIRETIME %s: %v", key, err)
+		}
+		return ms
+	}
+	for _, key := range []string{store.agentKey("bot" + suffix), store.teamKey("pay" + suffix)} {
+		if got := expiry(key); got != want {
+			t.Errorf("%s expires at %d, want %d (one day after the period ends)", key, got, want)
+		}
+	}
+	for _, key := range []string{store.agentKey("admin"), store.teamKey("ops")} {
+		if got := expiry(key); got != -1 { // -1: the key exists and never expires
+			t.Errorf("%s expires at %d, want -1 (no period: kept forever)", key, got)
+		}
 	}
 }
 

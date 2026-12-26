@@ -102,6 +102,7 @@ flowchart TB
 - ✅ **Live usage** per team and per agent at `GET /budgets`
 - ✅ **Budgets as Kubernetes objects**: one `TokenBudget` per team; change the YAML and the live limit changes, with no restart and usage kept
 - ✅ **Usage in `kubectl get tb`**: used, remaining and Ready, refreshed every 15 s
+- ✅ **Budgets that refill**: `period: Day` or `period: Month` on a `TokenBudget` (or `"period"` in the agents file) starts the team's budget, and its agents' own limits, again from zero every UTC day or month. `kubectl get tb` shows the period and `status.resetsAt` the next refill. Without it a budget never refills (D-014)
 - ✅ **Survives restarts and scales out**: with `BUDGET_STORE=valkey` the counters live in [Valkey](https://valkey.io), shared by every proxy replica and kept across restarts. Two replicas on kind cannot overshoot a budget together (`hack/prove-m5.sh`)
 - ✅ **Fails closed**: if Valkey is down, requests get `503 budget_unavailable` within about 2 s instead of being let through; reservations of a crashed proxy expire and are charged in full
 - ✅ **Metrics for Prometheus** at `GET /metrics`: input/output tokens per agent and team, and requests blocked by a budget, named after the OpenTelemetry GenAI conventions
@@ -292,7 +293,7 @@ The full walkthrough — network → process → memory — is in [docs/ARCHITEC
 |---|---|
 | `GET /healthz` | `ok` — is the proxy alive? |
 | `GET /readyz` | `503` until a budget config is loaded, then `ok` |
-| `GET /budgets` | Live usage per team and per agent as JSON: `used`, `reserved` (held by calls still running), `limit`, `remaining` |
+| `GET /budgets` | Live usage per team and per agent as JSON: `used`, `reserved` (held by calls still running), `limit`, `remaining`, and `resetsAt` for a budget with a period |
 | `GET /metrics` | Token and blocked-request counters in Prometheus format |
 | anything else | Forwarded to the LLM provider (after the key and budget checks) |
 
@@ -390,6 +391,7 @@ Details: [ROADMAP.md](ROADMAP.md).
 - **Valkey is a single point of failure**: while it is down, every request gets `503` (fail closed). There is one Valkey pod, with no replica or Sentinel. Its AOF is written every second, so a Valkey crash can lose about 1 s of counts.
 - One Valkey **server** only: Valkey Cluster is not supported (the sweep script reads keys it cannot name in advance).
 - A call that runs longer than `RESERVATION_TTL` (15 min) is charged its whole reservation.
+- **Budget periods** follow each proxy's clock: replicas a few milliseconds apart can disagree right at midnight UTC. A call reserved before midnight is charged to the old day. Changing `period` on an existing budget starts it from zero. With `BUDGET_STORE=memory` each old day keeps a small entry until the proxy restarts (Valkey deletes them a day after the period ends).
 - Changing the agents file needs a **proxy restart**; `TokenBudget` edits on Kubernetes are live.
 - `GET /budgets` and `GET /metrics` have **no login on the proxy itself** — anyone who can reach the proxy can see names and spend (no keys or prompts). Through the front door (`config/edge`) they need the GitHub login; inside the cluster they stay open.
 - The front door's **rate limit** counts per Envoy pod and per route, not per agent. Grafana asks for two logins there (GitHub, then its own `admin`).

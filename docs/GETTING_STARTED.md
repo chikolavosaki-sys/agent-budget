@@ -315,13 +315,14 @@ All agents and teams live in one JSON file ([`examples/agents.json`](../examples
 |---|---|---|
 | `teams[].name` | yes | Lowercase letters, digits, `-`, `.`, `_` (Kubernetes style) |
 | `teams[].budget` | yes | Tokens the whole team may use (input + output) |
+| `teams[].period` | no | `"Day"` or `"Month"`: the team's budget and its agents' own budgets start again from zero every UTC day or month. Leave it out and the budget never refills |
 | `agents[].name` | yes | Same naming rules as teams; must be unique |
 | `agents[].team` | yes | Must be listed in `teams` |
 | `agents[].owner` | yes | Who is responsible for this agent. **No owner, no start.** |
 | `agents[].budget` | no | The agent's own limit. Leave it out to use only the team budget |
 | `agents[].key_sha256` | yes | SHA-256 of the agent's virtual key (from `make keygen`) |
 
-Budgets count **input + output tokens** — for the lifetime of the proxy process, or across restarts with `BUDGET_STORE=valkey`. Changing the file needs a restart — on Kubernetes (Option D) edits are live.
+Budgets count **input + output tokens** — per day or month with `period`, otherwise for the lifetime of the proxy process, or across restarts with `BUDGET_STORE=valkey`. Changing the file needs a restart — on Kubernetes (Option D) edits are live.
 
 If anything is wrong (typo in a field name, unknown team, missing owner, two agents with the same key), the proxy refuses to start and lists **every** problem at once:
 

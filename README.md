@@ -11,7 +11,9 @@
 
 ### ▶️ [Try it live: ask the AI and watch the budget go down](https://13-126-187-196.sslip.io/playground/)
 
-No sign-up, no key. A real model (gpt-oss-20b on Amazon Bedrock) behind agent-budget, with one budget shared by every visitor that refills every day at 00:00 UTC.
+No sign-up, no key. A real model (gpt-oss-20b on Amazon Bedrock) behind agent-budget, with one budget shared by every visitor (1,000 tokens, about 4 questions) that refills every day at 00:00 UTC.
+
+*(This demo shows only one part of the project: a budget that blocks calls once it is used up. The full system (one budget per agent and per team, an owner for every agent, budgets as Kubernetes `TokenBudget` objects, a hard limit under parallel calls, and Grafana dashboards of who spent what) runs with the [Quick start](#-quick-start).)*
 
 [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Docs](#-documentation) · [Roadmap](#-roadmap)
 

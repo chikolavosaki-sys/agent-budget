@@ -9,6 +9,10 @@
 ![Milestone](https://img.shields.io/badge/milestone-M7%20kagent-blueviolet)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
+### ▶️ [Try it live: ask the AI and watch the budget go down](https://13-126-187-196.sslip.io/playground/)
+
+No sign-up, no key. A real model (gpt-oss-20b on Amazon Bedrock) behind agent-budget, with one budget shared by every visitor that refills every day at 00:00 UTC.
+
 [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Docs](#-documentation) · [Roadmap](#-roadmap)
 
 </div>
@@ -87,7 +91,7 @@ flowchart TB
 
 ## ✨ What works today (M0 – M6)
 
-- ✅ **A public playground**: `/playground/` is a web page where anyone can ask the real model a question and watch one shared **daily** budget go down, then see the proxy block calls with `429` when it is used up. No key or login needed; questions are never stored (D-015)
+- ✅ **A public playground** ([open it](https://13-126-187-196.sslip.io/playground/)): `/playground/` is a web page where anyone can ask the real model a question and watch one shared **daily** budget go down, then see the proxy block calls with `429` when it is used up. No key or login needed; questions are never stored (D-015)
 - ✅ **Live on the internet**: on one small AWS machine (k3s), with HTTPS from Let's Encrypt, the GitHub login, and a real model — **gpt-oss-20b on Amazon Bedrock** — behind the proxy. An agent's calls are counted and blocked there exactly as on kind (`config/aws`, D-013)
 - ✅ Forwards any **OpenAI-compatible** request (`/v1/chat/completions`) to a provider — OpenAI, Amazon Bedrock, Ollama, or anything that speaks the same API
 - ✅ Reads `usage.prompt_tokens` / `usage.completion_tokens` from each response and logs them

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/chikolavosaki-sys/agent-budget/internal/meter"
+	"github.com/chikolavosaki-sys/agent-budget/internal/state"
 )
 
 func TestChooseMode(t *testing.T) {
@@ -172,5 +173,30 @@ func TestNewHTTPServerLimitsSlowAndIdleClients(t *testing.T) {
 	}
 	if srv.WriteTimeout != 0 || srv.ReadTimeout != 0 {
 		t.Errorf("WriteTimeout %s / ReadTimeout %s would cut off long LLM answers", srv.WriteTimeout, srv.ReadTimeout)
+	}
+}
+
+func TestNewPlayground(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	api := http.NotFoundHandler()
+	logger := slog.New(slog.DiscardHandler)
+
+	if h, err := newPlayground(env(nil), modeFile, api, state.New(), logger); h != nil || err != nil {
+		t.Errorf("no PLAYGROUND_KEY: %v, %v; want no playground and no error", h, err)
+	}
+	if _, err := newPlayground(env(map[string]string{"PLAYGROUND_KEY": "k"}), modeWatchOnly, api, nil, logger); err == nil {
+		t.Error("a playground without budgets must refuse to start")
+	}
+	if _, err := newPlayground(env(map[string]string{"PLAYGROUND_KEY": "k", "PLAYGROUND_MAX_ANSWER_TOKENS": "x"}), modeFile, api, state.New(), logger); err == nil {
+		t.Error("a bad PLAYGROUND_MAX_ANSWER_TOKENS must refuse to start")
+	}
+	h, err := newPlayground(env(map[string]string{"PLAYGROUND_KEY": "k"}), modeKubernetes, api, state.New(), logger)
+	if err != nil || h == nil {
+		t.Fatalf("newPlayground = %v, %v", h, err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/playground/", nil))
+	if w.Code != http.StatusOK {
+		t.Errorf("GET /playground/: %d", w.Code)
 	}
 }

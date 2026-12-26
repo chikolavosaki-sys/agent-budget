@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-budget playground</title>
+<link rel="stylesheet" href="/playground/style.css">
+<script src="/playground/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>agent-budget playground</h1>
+    <p class="lead">Ask the AI anything. Every question is a real call to a real model, and it goes through
+      <strong>agent-budget</strong>, a proxy that gives AI agents a token budget and blocks them when it is used up.
+      All visitors share one budget for today: watch it go down.</p>
+  </header>
+
+  <section class="budget" aria-labelledby="budget-title">
+    <h2 id="budget-title">Today's shared budget</h2>
+    <div class="meter" role="meter" aria-labelledby="budget-title" aria-valuemin="0" id="meter">
+      <div class="fill" id="fill"></div>
+    </div>
+    <p class="numbers" id="numbers">Loading…</p>
+  </section>
+
+  <form id="ask">
+    <label for="question">Your question</label>
+    <textarea id="question" name="question" rows="3" maxlength="500" required
+      placeholder="For example: why do AI agents need a token budget?"></textarea>
+    <div class="row">
+      <span class="count" id="count">0 / 500</span>
+      <button type="submit" id="send">Ask</button>
+    </div>
+  </form>
+
+  <section class="answer" aria-live="polite">
+    <p class="status" id="status"></p>
+    <div class="text" id="answer"></div>
+    <p class="tokens" id="tokens"></p>
+  </section>
+
+  <section class="how">
+    <h2>What happens when you press Ask</h2>
+    <ol>
+      <li>Your question goes to the proxy, which calls the model as the agent <code>playground-bot</code>.</li>
+      <li>Before the call, the proxy <strong>reserves</strong> tokens from today's budget, in one atomic step in Valkey, so parallel visitors can never overspend it together.</li>
+      <li>After the answer, it charges the <strong>real</strong> token count from the provider and frees the rest.</li>
+      <li>When the budget is used up, the proxy answers <code>429</code> itself and the model is never called. At 00:00 UTC the budget refills.</li>
+    </ol>
+    <p class="privacy">Your question and the answer are not stored or logged, and neither is your address.</p>
+    <p><a href="https://github.com/chikolavosaki-sys/agent-budget">Source code and docs on GitHub</a></p>
+  </section>
+</main>
+</body>
+</html>

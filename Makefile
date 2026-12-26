@@ -37,7 +37,7 @@ GOVULNCHECK    := $(LOCALBIN)/govulncheck
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
 	docker-build kind-up kind-down kind-load kind-secrets kind-deploy kind-undeploy demo \
-	demo-observe kind-ports valkey-up valkey-down test-valkey e2e vulncheck check-manifests \
+	demo-observe kind-ports valkey-up valkey-down test-valkey e2e vulncheck check-manifests playground \
 	edge-install kind-edge-secrets demo-edge
 
 help: ## Show this help
@@ -140,13 +140,14 @@ demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenB
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 	$(KUBECTL_KIND) get tokenbudgets
 
-e2e: build ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, Grafana login, HTTPS front door, no dropped call during a rollout, two replicas (restarts pods: demo cluster only)
+e2e: build ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, Grafana login, HTTPS front door, playground, no dropped call during a rollout, two replicas (restarts pods: demo cluster only)
 	$(MAKE) demo-edge
 	KUBECTL="$(KUBECTL_KIND)" hack/check-rbac.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-netpol.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-podsecurity.sh
 	KUBECTL="$(KUBECTL_KIND)" GRAFANA_PATH=/grafana hack/check-grafana.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-edge.sh
+	KUBECTL="$(KUBECTL_KIND)" KIND=1 hack/check-playground.sh
 	KUBECTL="$(KUBECTL_KIND)" KIND=1 hack/check-rollout.sh
 	$(KUBECTL_KIND) apply --dry-run=server -k config/cloud >/dev/null && echo "ok   config/cloud is accepted by the API server (dry run)"
 	hack/prove-m5.sh
@@ -170,6 +171,10 @@ demo-edge: kind-up kind-load edge-install kind-edge-secrets ## Like demo-observe
 	$(KUBECTL_KIND) -n agent-budget wait --for=condition=Programmed gateway/agent-budget --timeout=180s
 	$(KUBECTL_KIND) -n agent-budget wait --for=condition=Ready certificate/agent-budget-tls --timeout=180s
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
+	$(MAKE) playground
+
+playground: build $(KUBECTL) ## Public demo page on kind: playground key + daily TokenBudget (then https://agent-budget.test/playground/)
+	KUBECTL="$(KUBECTL_KIND)" hack/playground-setup.sh
 
 demo-observe: ## Like demo, plus Prometheus, Jaeger and a Grafana dashboard (then: make kind-ports)
 	$(MAKE) demo DEPLOY_DIR=config/observability

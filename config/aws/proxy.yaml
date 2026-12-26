@@ -14,3 +14,7 @@ spec:
               value: https://bedrock-mantle.ap-south-1.api.aws
             - name: OTEL_EXPORTER_OTLP_ENDPOINT # no Jaeger here, so tracing is off (D-009)
               $patch: delete
+            - name: PLAYGROUND_MODEL # the public demo page asks the real model
+              value: openai.gpt-oss-20b
+            - name: PLAYGROUND_MAX_ANSWER_TOKENS # gpt-oss thinks first; 300 was too few (D-013)
+              value: "1000"

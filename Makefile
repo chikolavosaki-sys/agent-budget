@@ -37,7 +37,7 @@ GOVULNCHECK    := $(LOCALBIN)/govulncheck
 .PHONY: help build test cover lint fmt run-fake run-proxy keygen clean \
 	generate manifests tools envtest-assets \
 	docker-build kind-up kind-down kind-load kind-secrets kind-deploy kind-undeploy demo \
-	demo-observe kind-ports valkey-up valkey-down test-valkey e2e vulncheck \
+	demo-observe kind-ports valkey-up valkey-down test-valkey e2e vulncheck check-manifests \
 	edge-install kind-edge-secrets demo-edge
 
 help: ## Show this help
@@ -73,6 +73,13 @@ lint: ## Run golangci-lint
 
 vulncheck: $(GOVULNCHECK) ## Report known vulnerabilities (Go vulnerability database) that our code really reaches
 	$(GOVULNCHECK) ./...
+
+check-manifests: $(KUBECTL) ## Render every kustomize directory under config/, so broken YAML fails here and not on a cluster
+	@for d in config/*/; do \
+		[ -f "$$d/kustomization.yaml" ] || continue; \
+		$(KUBECTL) kustomize "$$d" >/dev/null || { echo "FAIL $$d does not render"; exit 1; }; \
+		echo "ok   $$d renders"; \
+	done
 
 fmt: ## Format all Go code
 	gofmt -w .
@@ -133,13 +140,14 @@ demo: kind-up kind-load kind-deploy ## Cluster + image + install + sample TokenB
 	$(KUBECTL_KIND) apply -f config/samples/tokenbudgets.yaml
 	$(KUBECTL_KIND) get tokenbudgets
 
-e2e: build ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, Grafana login, HTTPS front door, two replicas (restarts pods: demo cluster only)
+e2e: build ## End-to-end checks on kind: RBAC, NetworkPolicy, Pod Security, Grafana login, HTTPS front door, no dropped call during a rollout, two replicas (restarts pods: demo cluster only)
 	$(MAKE) demo-edge
 	KUBECTL="$(KUBECTL_KIND)" hack/check-rbac.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-netpol.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-podsecurity.sh
 	KUBECTL="$(KUBECTL_KIND)" GRAFANA_PATH=/grafana hack/check-grafana.sh
 	KUBECTL="$(KUBECTL_KIND)" hack/check-edge.sh
+	KUBECTL="$(KUBECTL_KIND)" KIND=1 hack/check-rollout.sh
 	$(KUBECTL_KIND) apply --dry-run=server -k config/cloud >/dev/null && echo "ok   config/cloud is accepted by the API server (dry run)"
 	hack/prove-m5.sh
 

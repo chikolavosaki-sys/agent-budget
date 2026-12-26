@@ -1,0 +1,33 @@
+# agent-budget on AWS: one EC2 machine (t3.small) running k3s, see D-013.
+# Builds on config/cloud and changes only what differs on this machine.
+#
+# Before `kubectl apply -k config/aws` (all done once, by hand):
+#   1. k3s with `disable: [traefik, gateway-api-crd]` in /etc/rancher/k3s/config.yaml
+#      (Traefik takes ports 80/443; k3s's Gateway API CRDs are newer than the
+#      ones Envoy Gateway v1.10 is tested with).
+#   2. Envoy Gateway and cert-manager as `make edge-install` does, then
+#      kubectl apply -f config/aws/gatewayclass-aws.yaml
+#   3. The Secrets listed in config/cloud/kustomization.yaml.
+#
+# The real model is gpt-oss-20b on Amazon Bedrock, see proxy.yaml. The
+# certificate is from Let's Encrypt's production server (config/cloud); the
+# first run used the staging server, as config/cloud/issuer-letsencrypt.yaml
+# explains.
+# hack/check-public.sh proves the install over the internet
+# (MODEL=openai.gpt-oss-20b).
+# No Jaeger here (2 GB machine); traces only on kind.
+namespace: agent-budget
+resources:
+  - ../cloud
+patches:
+  - path: hostname.yaml
+    target:
+      kind: Gateway
+      name: agent-budget
+  - path: proxy.yaml
+  - path: remove-jaeger.yaml
+configMapGenerator:
+  - name: oauth2-proxy-users
+    behavior: replace
+    literals:
+      - users=chikolavosaki-sys

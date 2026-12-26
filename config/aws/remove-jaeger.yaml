@@ -1,0 +1,13 @@
+# No Jaeger on the AWS machine: it has 2 GB of RAM, and traces are the part we
+# can do without there (D-013). Traces still work on kind (make demo-observe).
+$patch: delete
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+---
+$patch: delete
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger

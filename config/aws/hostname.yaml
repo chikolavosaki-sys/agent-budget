@@ -1,0 +1,8 @@
+# The public hostname, on both listeners: sslip.io turns the name into the
+# Elastic IP written in it (13.126.187.196), no sign-up needed.
+- op: replace
+  path: /spec/listeners/0/hostname
+  value: 13-126-187-196.sslip.io
+- op: replace
+  path: /spec/listeners/1/hostname
+  value: 13-126-187-196.sslip.io

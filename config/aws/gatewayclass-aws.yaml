@@ -1,0 +1,29 @@
+# Cluster-wide pieces for the front door on the AWS k3s machine, applied once
+# by hand (no namespace, so not in the kustomization):
+#   kubectl apply -f config/aws/gatewayclass-aws.yaml
+# Envoy gets a LoadBalancer Service. There is no cloud load balancer here:
+# k3s's ServiceLB serves it on the machine's own ports 80 and 443, so it costs
+# nothing extra (https://docs.k3s.io/networking/networking-services).
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: agent-budget
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: agent-budget-aws
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: agent-budget-aws
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: LoadBalancer

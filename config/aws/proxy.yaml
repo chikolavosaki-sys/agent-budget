@@ -1,0 +1,16 @@
+# The real model: Amazon Bedrock (Mantle endpoint, gpt-oss-20b); the key is in
+# the Secret agent-budget-upstream.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-budget-proxy
+spec:
+  template:
+    spec:
+      containers:
+        - name: proxy
+          env:
+            - name: UPSTREAM_URL # host only: the proxy adds the agent's /v1/... path
+              value: https://bedrock-mantle.ap-south-1.api.aws
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT # no Jaeger here, so tracing is off (D-009)
+              $patch: delete

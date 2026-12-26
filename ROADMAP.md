@@ -3,7 +3,7 @@
 ## Next
 
 - [ ] **Next step:** M7 — run kagent on kind on the laptop and send its model calls through the proxy (locally, or to the AWS proxy's `/v1`, so the 2 GB machine carries nothing extra). Read IDEA-4 first.
-- [x] **Playground** (D-014 daily budgets + D-015 page). *(live 2026-12-26 at https://13-126-187-196.sslip.io/playground/ — 20,000 tokens a day, `hack/check-playground.sh` 7/7 over the internet)*
+- [x] **Playground** (D-014 daily budgets + D-015 page). *(live 2026-12-26 at https://13-126-187-196.sslip.io/playground/ — 1,000 tokens a day, `hack/check-playground.sh` 7/7 over the internet)*
 - [ ] Playground follow-ups: test on a phone, add the link to the resume, count visitors (no IPs or questions stored), per-visitor limit so one person cannot use up the day.
 - [ ] IDEA-10: wait for Valkey at start. On AWS every new proxy pod restarts once or twice with "connection refused" to Valkey before it works.
 - [ ] Before 2027-01-25: replace the Bedrock API key (it expires after 30 days; same IAM user and policy, see D-013).

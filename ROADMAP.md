@@ -2,10 +2,11 @@
 
 ## Next
 
-- [ ] **Next step:** after the Azure for Students verification — create a small AKS cluster on the student credit (one or two small nodes), install Envoy Gateway and cert-manager, fill in every `change-me` in `config/cloud`, create the Secrets and a GitHub OAuth app, `kubectl apply -k config/cloud`, then prove HTTPS, the GitHub login and a real model end to end. Check first what happens to the cluster and the public IP when the credit runs out.
+- [ ] **Next step:** M7 — run kagent on kind on the laptop and send its model calls through the proxy (locally, or to the AWS proxy's `/v1`, so the 2 GB machine carries nothing extra). Read IDEA-4 first.
+- [ ] Before 2027-01-25: replace the Bedrock API key (it expires after 30 days; same IAM user and policy, see D-013).
 - [x] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget (hard limit). *(done 2026-12-19 — answers shortened to what is left, `DEFAULT_MAX_TOKENS`, `reserved` in `/budgets`; see D-010)*
 - [x] M5 — durable counters and two replicas. *(done 2026-12-23 — see the milestone below)*
-- [ ] M6 — deploy: a free cloud Kubernetes cluster (GitHub Student Developer Pack), a domain with HTTPS, a login in front of `/budgets`, `/metrics` and the dashboards, a real model; check zero downtime during a rolling update there. *(on kind so far, 2026-12-25: hardening — least-privilege RBAC, Valkey NetworkPolicy, restricted Pod Security, Grafana login, request timeouts, govulncheck; image on ghcr.io; front door with Envoy Gateway, cert-manager, oauth2-proxy and a rate limit, `make demo-edge`, see D-012. Next: the cloud cluster.)*
+- [x] M6 — deploy. *(done 2026-12-26 — see the milestone below)*
 
 ## Milestones
 
@@ -17,7 +18,7 @@ Each milestone must work end to end, with tests, before the next one starts.
 - [x] **M3 — Budgets in Kubernetes.** `TokenBudget` CRD (`v1alpha1`) + controller on kind. Changing the YAML changes the live limit. envtest coverage. *(done 2026-12-17 — controller inside the proxy, `make demo` on kind; see D-008)*
 - [x] **M4 — See it.** OTel GenAI traces into Jaeger, metrics into Prometheus, one Grafana dashboard: spend by team and by agent. *(done 2026-12-18 — `GET /metrics`, one span per LLM call over OTLP, `make demo-observe` on kind; see D-009)*
 - [x] **M5 — Survive restarts and scale out.** Durable counters (Redis or Postgres — decide and record in DECISIONS); correct behaviour with two proxy replicas and concurrent requests. *(done 2026-12-23 — Valkey with Lua scripts, reservations that expire, leader election for status, Valkey StatefulSet + 2 replicas on kind, `hack/prove-m5.sh`; see D-011)*
-- [ ] **M6 — Deploy.** Running for real on the internet with free tools (GitHub Student Developer Pack): a cloud Kubernetes cluster, a domain with HTTPS, a login in front of `/budgets`, `/metrics` and the dashboards, a real model behind the proxy.
+- [x] **M6 — Deploy.** Running for real on the internet with free tools (GitHub Student Developer Pack): a cloud Kubernetes cluster, a domain with HTTPS, a login in front of `/budgets`, `/metrics` and the dashboards, a real model behind the proxy. *(done 2026-12-26 — hardening and the front door on kind first (D-012); then k3s on one AWS t3.small (`config/aws`), sslip.io with Let's Encrypt, GitHub login, Amazon Bedrock gpt-oss-20b with a key locked to that one model, zero downtime during a rolling update (`hack/check-rollout.sh`); see D-013)*
 - [ ] **M7 — kagent integration.** Real kagent agents run through the proxy end to end; e2e test on kind.
 - [ ] **M8+ — From research.** Top-scored ideas from `research/IDEAS.md` (for example: downgrade model instead of block, burn-rate alerts, "no budget, no deploy" policy).
 

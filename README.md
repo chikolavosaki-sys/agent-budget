@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/chikolavosaki-sys/agent-budget/actions/workflows/ci.yml/badge.svg)](https://github.com/chikolavosaki-sys/agent-budget/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
-![Milestone](https://img.shields.io/badge/milestone-M6%20Deploy%20(on%20kind)-blueviolet)
+![Milestone](https://img.shields.io/badge/milestone-M7%20kagent-blueviolet)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
 [Quick start](#-quick-start) · [How it works](#-how-it-works) · [Docs](#-documentation) · [Roadmap](#-roadmap)
@@ -24,9 +24,10 @@ One buggy agent stuck in a loop can burn a whole month's budget overnight — an
 
 > Think of it like the **canteen counter**: you don't walk into the kitchen; you order at the counter. The counter person passes your order on, brings the food back, and writes in a register who ate what. agent-budget is that counter for LLM calls.
 
-## ✨ What works today (M0 – M5, M6 on kind)
+## ✨ What works today (M0 – M6)
 
-- ✅ Forwards any **OpenAI-compatible** request (`/v1/chat/completions`) to a provider — OpenAI, Ollama, or anything that speaks the same API
+- ✅ **Live on the internet**: on one small AWS machine (k3s), with HTTPS from Let's Encrypt, the GitHub login, and a real model — **gpt-oss-20b on Amazon Bedrock** — behind the proxy. An agent's calls are counted and blocked there exactly as on kind (`config/aws`, D-013)
+- ✅ Forwards any **OpenAI-compatible** request (`/v1/chat/completions`) to a provider — OpenAI, Amazon Bedrock, Ollama, or anything that speaks the same API
 - ✅ Reads `usage.prompt_tokens` / `usage.completion_tokens` from each response and logs them
 - ✅ The agent gets the **exact same bytes** back — the proxy is invisible
 - ✅ Never logs prompts, answers, virtual keys or API keys (tests check this)
@@ -134,6 +135,14 @@ Next steps: [Option F](docs/GETTING_STARTED.md#option-f--the-front-door-https-gi
 
 More options: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
+### On AWS (one small machine)
+
+`config/aws` runs everything on one EC2 t3.small (2 GB) with [k3s](https://k3s.io), a free [sslip.io](https://sslip.io) hostname, Let's Encrypt and gpt-oss-20b on Amazon Bedrock. Its header lists what to set up by hand first; [D-013](docs/DECISIONS.md) explains every choice and what 2 GB can and cannot hold. Three scripts prove and run it from the laptop:
+
+- `hack/check-public.sh` — HTTPS, redirect, keys, GitHub login, rate limit, over the real internet
+- `hack/check-rollout.sh` — an agent keeps calling while every proxy pod is replaced: no request may be dropped
+- `hack/aws-switch.sh` — turn Grafana and Prometheus off when the machine is short of memory, and on again for a demo
+
 **Container image:** after every green CI run on `main`, CI pushes the image to `ghcr.io/chikolavosaki-sys/agent-budget` with two tags: `sha-<first 12 characters of the commit>` (never changes: use this one in a cluster) and `main` (the newest). It holds both `/proxy` and `/fakellm`. The package is public, like the repository: anyone can pull it, no login or image pull secret needed.
 
 ## 🔍 How it works
@@ -231,7 +240,8 @@ agent-budget/
 ├── config/           # Kubernetes YAML: CRD, RBAC, proxy, Valkey, fakellm, samples
 │   ├── observability/ # + Prometheus, Jaeger, Grafana and its dashboard
 │   ├── edge/         # + front door: Envoy Gateway, cert-manager, oauth2-proxy, rate limit
-│   └── cloud/        # edge, changed for an AKS cluster (Let's Encrypt, ghcr image, real model)
+│   ├── cloud/        # edge, changed for a cloud cluster (Let's Encrypt, ghcr image, real model)
+│   └── aws/          # cloud, changed for one AWS machine with k3s (sslip.io, Bedrock, no Jaeger)
 ├── examples/
 │   └── agents.json   # demo teams, agents and key hashes
 ├── internal/
@@ -255,7 +265,8 @@ agent-budget/
 │   └── controller/         # TokenBudgets → live config, usage → status
 ├── docs/             # architecture, getting started, concepts, decisions
 ├── hack/             # e2e scripts on kind: prove-m5.sh (two replicas), check-rbac.sh, check-netpol.sh,
-│                     #   check-podsecurity.sh, check-grafana.sh, check-edge.sh (front door)
+│                     #   check-podsecurity.sh, check-grafana.sh, check-edge.sh (front door);
+│                     #   on a live install: check-public.sh, check-rollout.sh, aws-switch.sh
 ├── Dockerfile        # image with proxy + fakellm
 ├── Makefile          # build / test / lint / run / demo
 └── ROADMAP.md
@@ -292,14 +303,15 @@ Tests use `httptest` to start a **fake provider** inside the test, so they need 
 | ✅ | **M4 — See it** | OpenTelemetry traces + Prometheus metrics + a Grafana dashboard |
 | ✅ | **IDEA-2 — Hard limit** | Reserve tokens before a call, so parallel requests cannot overshoot |
 | ✅ | **M5 — Survive restarts** | Counters in Valkey, two proxy replicas, leader election, reservations that expire |
-| 🟡 | **M6 — Deploy** | Running on the internet: cloud cluster, HTTPS, login, a real model. *Done on kind: hardening, image on ghcr.io, front door (`make demo-edge`). Next: the cloud cluster* |
+| ✅ | **M6 — Deploy** | Running on the internet: k3s on AWS, HTTPS, GitHub login, gpt-oss-20b on Bedrock, zero-downtime rolling updates |
 | ⬜ | **M7 — kagent** | Real Kubernetes AI agents running through the proxy |
 
 Details: [ROADMAP.md](ROADMAP.md).
 
 ## ⚠️ Known limits
 
-- The **prompt size is estimated** (text bytes ÷ 4) before the call. If the real prompt is bigger than the estimate, the budget can go over by that difference. See [Architecture → reserve, then settle](docs/ARCHITECTURE.md#reserve-then-settle-the-hard-limit).
+- The **prompt size is estimated** (text bytes ÷ 4) before the call. If the real prompt is bigger than the estimate, the budget can go over by that difference. See [Architecture → reserve, then settle](docs/ARCHITECTURE.md#reserve-then-settle-the-hard-limit). Providers can add a hidden system prompt: on Bedrock a 6-word question counted as 74 prompt tokens, and a 1,500-token budget ended at 1,560 (IDEA-8).
+- With a **reasoning model** (gpt-oss), thinking counts as output tokens. A shortened answer near the end of a budget can be all thinking and no answer (IDEA-9).
 - A request **without its own `max_tokens`** reserves up to `DEFAULT_MAX_TOKENS`. Near the end of a budget it can hold everything that is left until it finishes, so parallel calls of the same team get `429` meanwhile.
 - A stream that **breaks before its last chunk**, or a call the agent hangs up on, is charged **everything reserved** — the real count never arrives (fail closed).
 - OpenAI's newer `/v1/responses` API is forwarded but **not counted or capped** yet (its usage fields have other names) — see IDEA-5 in [research/IDEAS.md](research/IDEAS.md).

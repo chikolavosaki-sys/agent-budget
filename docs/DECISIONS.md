@@ -13,6 +13,23 @@ Format:
 - Status: accepted | superseded by D-<n>
 ```
 
+## D-013: M6 on AWS — one t3.small with k3s, Bedrock gpt-oss-20b behind a locked API key (2026-12-26)
+- Context: D-012 planned AKS on Azure for Students; AWS credit came instead ($100 on the Free plan, no card charge, the account closes on 2027-06-25). M6 needs a public cluster, HTTPS, a login and a real model on that credit.
+- Options considered:
+  - Cluster: EKS (about $73/month for the control plane alone) / **k3s on one EC2 t3.small** (2 vCPU, 2 GB, Free-plan eligible).
+  - Load balancer: an AWS load balancer (paid per hour) / **k3s ServiceLB** (Envoy on the machine's own ports 80/443).
+  - Hostname: a bought domain / **sslip.io** (the name resolves to the Elastic IP written in it; no sign-up).
+  - Model: Bedrock models sold through AWS Marketplace (not paid by the credit) / **OpenAI gpt-oss-20b** (in ap-south-1, OpenAI-compatible).
+  - Provider key: short-term API key (12 h at most) / IAM role + SigV4 signing in the proxy (IDEA-6) / **a 30-day long-term key locked down with IAM**.
+- Decision: `config/aws` builds on `config/cloud`: sslip.io hostname, no fakellm, no Jaeger, `UPSTREAM_URL=https://bedrock-mantle.ap-south-1.api.aws` (host only: the proxy appends the agent's `/v1/…`). k3s runs with `disable: [traefik, gateway-api-crd]` and a 2 GB swap file. The key's IAM user has one inline policy: `bedrock-mantle:CallWithBearerToken`; `bedrock-mantle:CreateInference` only when `bedrock-mantle:Model` is `openai.gpt-oss-20b`; deny `aws-marketplace:*`. `hack/aws-switch.sh` turns Grafana and Prometheus off and on over SSH. `hack/check-public.sh` (9 checks) and `hack/check-rollout.sh` (35 calls during a rolling restart, all answered by the proxy) prove it from the internet.
+- Why, and what we found:
+  - The cheapest setup that is still real Kubernetes, with the same manifests as kind. k3s v1.37 bundles Gateway API CRDs v1.7.0, while Envoy Gateway v1.10 is tested with v1.6.1, so k3s's chart is disabled and its CRDs were deleted by hand (k3s leaves them behind).
+  - 2 GB is tight. k3s-server alone used 570–890 MB. With Grafana, Prometheus and Jaeger the machine swap-thrashed (vmstat: steal 0, I/O wait up to 92 %), CoreDNS timed out, and the proxies crash-looped because they exit when Valkey cannot be reached at start (D-011). Jaeger is removed; the dashboards can be switched off. After a reboot everything fits, with about 540 MB free and 700 MB in swap: little headroom.
+  - The console's long-term key works only on the Mantle endpoint (bedrock-runtime answered "Operation not allowed"). The default policy `AmazonBedrockLimitedAccess` allows every model and Marketplace subscriptions, so it was replaced. Tested: gpt-oss-120b gets `access_denied`. Mantle accepts `max_completion_tokens`, returns `usage`, and ends a stream with `include_usage` with a `choices: []` chunk carrying it (D-006).
+  - Real-model findings: Bedrock adds a hidden system prompt (74 prompt tokens for a 6-word question), so the bytes ÷ 4 estimate is low and a 1,500-token budget ended at 1,560 — the D-010 trade-off, now measured (IDEA-8). gpt-oss's reasoning tokens count as output; with a 300-token cap one call spent everything on reasoning and returned no answer (IDEA-9).
+  - Trade-offs we accept: a long-lived key in a Secret (30 days, rotated by hand); SSH open to one home IP that changes often (IDEA-7); one machine, no high availability; the rollout check makes about one call per second, so a gap shorter than that could go unseen.
+- Status: accepted
+
 ## D-012: M6 front door — Gateway API with Envoy Gateway, cert-manager, oauth2-proxy with GitHub login (2026-12-25)
 - Context: M6 puts the proxy on the internet. Agents need HTTPS; `/budgets`, `/metrics` and Grafana need a login (open since D-007 and D-009); a flood of requests must not reach the proxy and Valkey. Everything must be free, and testable on kind first.
 - Options considered:
@@ -24,7 +41,7 @@ Format:
   - Rate limit: none / global (needs Redis) / **local in each Envoy pod**: 20 requests per second on `/v1`.
 - Decision: `config/edge` adds a Gateway (http → 301 to https; https with the certificate in `agent-budget-tls`), three HTTPRoutes, an oauth2-proxy (v7.15.6, `--provider=github`, `--github-user` from the ConfigMap `oauth2-proxy-users`, client ID/secret and cookie secret from the Secret `oauth2-proxy`) and a `BackendTrafficPolicy` rate limit. Grafana is served under `/grafana/`. `/v1` gets `timeouts.request: 10m`: Envoy cuts a request after **15 s** by default (https://gateway.envoyproxy.io/docs/tasks/traffic/http-timeouts/), which would break long LLM calls; 10 min stays below `RESERVATION_TTL`. Jaeger and Prometheus are not exposed. `make demo-edge` installs Envoy Gateway v1.10.1 and cert-manager v1.21.4 with Helm; `hack/check-edge.sh` proves it in `make e2e`. `config/cloud` changes it for AKS: Let's Encrypt with HTTP-01 on the Gateway, an Azure DNS label on Envoy's LoadBalancer, the image from ghcr.io pinned by commit, no fakellm.
 - Why: a retired controller gets no security fixes, which matters most for the one component facing the internet. Leaving `/v1` without the GitHub login keeps agents working with any OpenAI SDK. `check-edge.sh` was run against broken versions: without the timeout a 20 s call got `504`; without the policy no request got `429`. Trade-offs we accept: Grafana asks for two logins (GitHub, then its `admin` password); the rate limit is per Envoy pod and per route, not per agent or per client; on kind the GitHub login cannot be finished (placeholder OAuth app) — only the redirect to GitHub is tested; Helm becomes a dev requirement; oauth2-proxy has one replica.
-- Status: accepted
+- Status: accepted; `config/cloud` (AKS) was not deployed: M6 runs on AWS with `config/aws`, see D-013
 
 ## D-011: M5 shared counters — Valkey, one call per request, leader writes status (2026-12-23)
 - Context: counters lived in each proxy's memory: lost on restart, and two replicas would each count separately, so D-008 pinned one replica. The hard limit (D-010) must hold across replicas too.

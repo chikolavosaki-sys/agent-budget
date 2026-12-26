@@ -86,3 +86,53 @@ Verify each one's current status before relying on it. Remove an entry once it h
 - Already solved elsewhere?: yes — LLM gateways support it; we need it for our own counters.
 - Concept learned: adapters, fail closed for unknown input
 - Status: new — found while building IDEA-2 (today such calls are forwarded but not counted)
+
+## IDEA-6: Sign Bedrock calls with the machine's IAM role instead of a stored key
+- Inspired by: AWS Signature Version 4 and EC2 instance roles — check the AWS docs before building.
+- The idea in one line: no long-lived provider key at all — the proxy signs each request with short-lived credentials that AWS gives the machine.
+- How it works there (plain words + analogy): like a hotel key card that the front desk re-codes every few hours, instead of a metal key that works until someone changes the lock.
+- How it would work here: an upstream adapter that signs the outgoing request (SigV4) with credentials from the instance metadata service; the Secret `agent-budget-upstream` goes away.
+- Impact / Effort / Learning (1–5 each): 3 / 3 / 4
+- Already solved elsewhere?: yes — AWS SDKs and LLM gateways sign for Bedrock; signing needs care (body hash, clock).
+- Concept learned: request signing, short-lived credentials
+- Status: new — found in M6 (D-013: the long-term key is a trade-off)
+
+## IDEA-7: Reach the AWS machine through Session Manager instead of SSH
+- Inspired by: AWS Systems Manager Session Manager — check the AWS docs (and the Free plan) before building.
+- The idea in one line: close port 22; open a shell or a port forward through AWS's own API.
+- How it works there (plain words + analogy): instead of a door with a lock on the street, you call the building's reception, which lets you in after checking who you are.
+- How it would work here: an IAM role for the machine, the SSM agent, `aws ssm start-session` for the kubectl tunnel. No more "my home IP changed" timeouts.
+- Impact / Effort / Learning (1–5 each): 2 / 2 / 3
+- Already solved elsewhere?: yes — this is AWS's own tool; integrate, do not build.
+- Concept learned: zero open inbound ports, identity-based access
+- Status: new — found in M6 (the SSH rule had to be updated three times in one day)
+
+## IDEA-8: Learn each model's hidden prompt overhead
+- Inspired by: real Bedrock usage in M6 — 74 prompt tokens for a 6-word question.
+- The idea in one line: add to the bytes ÷ 4 estimate what the provider really counted on top, learned from past `prompt_tokens`.
+- How it works there (plain words + analogy): a shop that always adds the same service charge — after a few bills you know to add it when you check your wallet.
+- How it would work here: per model, keep the smallest seen difference between `usage.prompt_tokens` and our estimate (in the store); `Reserve` adds it. Closes most of the overshoot of D-010 (a 1,500 budget ended at 1,560).
+- Impact / Effort / Learning (1–5 each): 3 / 2 / 3
+- Already solved elsewhere?: partly — gateways use a real tokenizer per model; we avoid that dependency.
+- Concept learned: online estimation, calibrating with feedback
+- Status: new — found in M6 (D-013)
+
+## IDEA-9: Reasoning models — refuse instead of shortening when little is left
+- Inspired by: gpt-oss on Bedrock in M6 — with a 300-token cap one call spent everything on reasoning and returned no answer.
+- The idea in one line: below a per-budget threshold, return `429` instead of shortening the answer, because a short cap on a reasoning model buys thinking but no answer.
+- How it works there (plain words + analogy): a taxi with too little fuel to reach your street should say so at the start, not drop you halfway.
+- How it would work here: an optional `minAnswerTokens` on the TokenBudget; `Reserve` fails when less than that would be granted. Maybe pass `reasoning_effort` through unchanged and document it.
+- Impact / Effort / Learning (1–5 each): 3 / 2 / 2
+- Already solved elsewhere?: no
+- Concept learned: correct vs useful, API design for edge cases
+- Status: new — found in M6 (D-013)
+
+## IDEA-10: Wait for Valkey at start instead of exiting
+- Inspired by: the crash loop in M6 — on an overloaded machine the DNS lookup for Valkey timed out and the proxy exited (D-011), then Kubernetes waited longer and longer before each restart.
+- The idea in one line: retry the first Valkey connection with backoff for a while, staying not-ready, instead of exiting at once.
+- How it works there (plain words + analogy): ringing a friend again after a minute instead of leaving the moment nobody opens the door.
+- How it would work here: in `cmd/proxy`, retry the initial ping until a deadline; `/readyz` stays 503 meanwhile (requests still fail closed). Fewer CrashLoopBackOff delays after a slow start.
+- Impact / Effort / Learning (1–5 each): 2 / 1 / 2
+- Already solved elsewhere?: yes — a common start-up pattern; small change.
+- Concept learned: backoff, readiness vs liveness
+- Status: new — found in M6 (D-013)

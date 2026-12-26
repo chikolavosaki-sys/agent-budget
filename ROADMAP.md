@@ -3,6 +3,7 @@
 ## Next
 
 - [ ] **Next step:** M7 — run kagent on kind on the laptop and send its model calls through the proxy (locally, or to the AWS proxy's `/v1`, so the 2 GB machine carries nothing extra). Read IDEA-4 first.
+- [ ] **Playground** (D-014 daily budgets + D-015 page): built and tested on kind on branches `feature/budget-periods` and `feature/playground`. Left: merge, deploy on AWS (`hack/playground-setup.sh`, then `hack/check-playground.sh` against the public host), test on a phone, add the link to the README and the resume. Then visitor counting (no IPs stored).
 - [ ] Before 2027-01-25: replace the Bedrock API key (it expires after 30 days; same IAM user and policy, see D-013).
 - [x] IDEA-2: reserve tokens before the call, settle after, so parallel requests cannot overshoot the budget (hard limit). *(done 2026-12-19 — answers shortened to what is left, `DEFAULT_MAX_TOKENS`, `reserved` in `/budgets`; see D-010)*
 - [x] M5 — durable counters and two replicas. *(done 2026-12-23 — see the milestone below)*

@@ -13,6 +13,17 @@ Format:
 - Status: accepted | superseded by D-<n>
 ```
 
+## D-015: Playground — a public demo page that spends a shared daily budget (2026-12-27)
+- Context: the project needs a link anyone can open (a resume, a demo) to see enforcement work, without a key, a cluster or the GitHub login. Opening `/v1` to the public would hand out a model; showing it needs a page.
+- Options considered:
+  - Where the page lives: a separate web app calling the proxy over HTTP / **inside the proxy** (`internal/playground`, files embedded in the binary).
+  - How it calls the model: straight to the provider / **through the proxy's own handler, as an agent with a virtual key** (in-process, no network hop), so every question takes the real path: key check, reserve, provider, settle, metrics.
+  - What limits visitors: a login / per-IP counters / **a TokenBudget with `period: Day`** (D-014), plus a rate limit at Envoy and at most 4 questions at once per pod.
+  - What the visitor controls: the request body / **only the question** (500 characters at most); model, answer cap and system prompt are set on the server.
+- Decision: with `PLAYGROUND_KEY` (from the Secret `agent-budget-playground`) the proxy serves `/playground/` (page), `POST /playground/ask` and `GET /playground/budget`. `hack/playground-setup.sh` (`make playground`) makes the key once (never printed) and applies `TokenBudget default/playground` with `period: Day`. Envoy routes `/playground` with no login, a 2 min timeout and 10 requests per second per Envoy pod. The page sets text only with `textContent` and a strict Content-Security-Policy (only its own script and style); a test fails if `app.js` uses `innerHTML`. Questions, answers and visitor addresses are never logged or stored. An answer with no text and `finish_reason: length` gets a note: the reasoning used the whole cap (IDEA-9). `hack/check-playground.sh` proves it on kind in `make e2e`.
+- Why: going through the proxy's own handler means the demo shows the real enforcement, not a copy of it; a daily budget caps the cost on our AWS credit to a known number of tokens per day and refills by itself. Trade-offs we accept: one visitor can use up the whole day's budget for everyone (the rate limit is per Envoy pod, not per visitor; per-visitor limits need the client's real address, not checked yet); `PLAYGROUND_KEY` is read at start, so a new key needs a proxy restart (the script does it); the page is English only.
+- Status: accepted
+
 ## D-014: Budget periods — a TokenBudget can refill every day or every month (2026-12-27)
 - Context: a budget never refills. The Playground (a public demo with a shared daily budget) needs one that does, and real teams think in monthly budgets.
 - Options considered:

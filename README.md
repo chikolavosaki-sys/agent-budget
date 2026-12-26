@@ -87,6 +87,7 @@ flowchart TB
 
 ## ✨ What works today (M0 – M6)
 
+- ✅ **A public playground**: `/playground/` is a web page where anyone can ask the real model a question and watch one shared **daily** budget go down, then see the proxy block calls with `429` when it is used up. No key or login needed; questions are never stored (D-015)
 - ✅ **Live on the internet**: on one small AWS machine (k3s), with HTTPS from Let's Encrypt, the GitHub login, and a real model — **gpt-oss-20b on Amazon Bedrock** — behind the proxy. An agent's calls are counted and blocked there exactly as on kind (`config/aws`, D-013)
 - ✅ Forwards any **OpenAI-compatible** request (`/v1/chat/completions`) to a provider — OpenAI, Amazon Bedrock, Ollama, or anything that speaks the same API
 - ✅ Reads `usage.prompt_tokens` / `usage.completion_tokens` from each response and logs them
@@ -192,7 +193,7 @@ Next steps: [Option D](docs/GETTING_STARTED.md#option-d--on-kubernetes-with-kind
 `make demo-observe` does the same plus Prometheus, Jaeger and a Grafana dashboard; `make kind-ports` then opens them on localhost.
 Next steps: [Option E](docs/GETTING_STARTED.md#option-e--see-it-prometheus-jaeger-and-grafana).
 
-`make demo-edge` (needs [Helm](https://helm.sh)) adds the front door: HTTPS, a GitHub login and a rate limit, all through one hostname.
+`make demo-edge` (needs [Helm](https://helm.sh)) adds the front door: HTTPS, a GitHub login and a rate limit, all through one hostname, and the public playground page at `https://agent-budget.test/playground/` (point `agent-budget.test` at the Envoy port-forward, as `hack/check-edge.sh` does).
 Next steps: [Option F](docs/GETTING_STARTED.md#option-f--the-front-door-https-github-login-rate-limit).
 
 More options: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
@@ -204,6 +205,7 @@ More options: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 - `hack/check-public.sh` — HTTPS, redirect, keys, GitHub login, rate limit, over the real internet
 - `hack/check-rollout.sh` — an agent keeps calling while every proxy pod is replaced: no request may be dropped
 - `hack/aws-switch.sh` — turn Grafana and Prometheus off when the machine is short of memory, and on again for a demo
+- `hack/playground-setup.sh` — the public demo page: makes its key once and a daily TokenBudget (`LIMIT`, default 20,000 tokens); `hack/check-playground.sh` tests it
 
 **Container image:** after every green CI run on `main`, CI pushes the image to `ghcr.io/chikolavosaki-sys/agent-budget` with two tags: `sha-<first 12 characters of the commit>` (never changes: use this one in a cluster) and `main` (the newest). It holds both `/proxy` and `/fakellm`. The package is public, like the repository: anyone can pull it, no login or image pull secret needed.
 
@@ -287,6 +289,10 @@ The full walkthrough — network → process → memory — is in [docs/ARCHITEC
 | `RESERVATION_TTL` | `15m` | How long a reservation is held if it is never settled (its proxy died); then it is charged in full |
 | `LOG_FORMAT` | `text` | `text` for humans, `json` for log tools |
 | `DEFAULT_MAX_TOKENS` | `4096` | Answer length reserved for a request that sets no `max_completion_tokens` / `max_tokens`. Like any cap, it is shortened to what is left in the budget |
+| `PLAYGROUND_KEY` | *(empty)* | Virtual key of the agent that answers the public page `/playground/` (from the Secret `agent-budget-playground`). Empty = no playground. Needs budgets (`AGENTS_FILE` or `BUDGET_SOURCE`) |
+| `PLAYGROUND_MODEL` | `demo` | Model the playground asks; visitors cannot change it |
+| `PLAYGROUND_MAX_ANSWER_TOKENS` | `800` | Answer cap per playground question, reasoning included |
+| `PLAYGROUND_REASONING_EFFORT` | *(empty)* | Sent as `reasoning_effort` when set, for example `low` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | Where to send traces over OTLP/HTTP, for example `http://jaeger:4318`. Empty = no traces. Other standard `OTEL_*` variables work too |
 
 | Endpoint | What it does |
@@ -295,6 +301,7 @@ The full walkthrough — network → process → memory — is in [docs/ARCHITEC
 | `GET /readyz` | `503` until a budget config is loaded, then `ok` |
 | `GET /budgets` | Live usage per team and per agent as JSON: `used`, `reserved` (held by calls still running), `limit`, `remaining`, and `resetsAt` for a budget with a period |
 | `GET /metrics` | Token and blocked-request counters in Prometheus format |
+| `GET /playground/` | The public demo page, only with `PLAYGROUND_KEY` set; also `POST /playground/ask` and `GET /playground/budget` |
 | anything else | Forwarded to the LLM provider (after the key and budget checks) |
 
 | Command | What it does |
@@ -332,13 +339,14 @@ agent-budget/
 │   │   ├── memory.go       # in-memory store (default)
 │   │   ├── valkey.go       # Valkey store: Lua scripts for reserve, settle, sweep
 │   │   └── *_test.go       # one test suite run against both stores, with -race
+│   ├── playground/         # the public demo page: questions go through the proxy as playground-bot
 │   ├── state/              # live config: swap agents and limits while running
 │   ├── telemetry/          # OpenTelemetry metrics (/metrics) and traces (OTLP)
 │   └── controller/         # TokenBudgets → live config, usage → status
 ├── docs/             # architecture, getting started, concepts, decisions
 ├── hack/             # e2e scripts on kind: prove-m5.sh (two replicas), check-rbac.sh, check-netpol.sh,
-│                     #   check-podsecurity.sh, check-grafana.sh, check-edge.sh (front door);
-│                     #   on a live install: check-public.sh, check-rollout.sh, aws-switch.sh
+│                     #   check-podsecurity.sh, check-grafana.sh, check-edge.sh (front door), check-playground.sh;
+│                     #   on kind and live: check-rollout.sh, playground-setup.sh; live only: check-public.sh, aws-switch.sh
 ├── Dockerfile        # image with proxy + fakellm
 ├── Makefile          # build / test / lint / run / demo
 └── ROADMAP.md
@@ -357,7 +365,7 @@ make vulncheck  # known vulnerabilities in code we really call (govulncheck)
 make demo       # everything on a local kind cluster (needs Docker)
 make demo-observe  # the same + Prometheus, Jaeger, Grafana
 make demo-edge  # the same + HTTPS, GitHub login, rate limit (needs Helm)
-make e2e       # make demo-edge + 37 checks: RBAC, NetworkPolicy, Pod Security, Grafana, front door, two replicas (also in CI)
+make e2e       # make demo-edge + about 45 checks: RBAC, NetworkPolicy, Pod Security, Grafana, front door, playground, rollout, two replicas (also in CI)
 make kind-ports # open proxy, Grafana, Jaeger and Prometheus on localhost
 make kind-down  # delete that cluster
 ```
@@ -394,6 +402,7 @@ Details: [ROADMAP.md](ROADMAP.md).
 - **Budget periods** follow each proxy's clock: replicas a few milliseconds apart can disagree right at midnight UTC. A call reserved before midnight is charged to the old day. Changing `period` on an existing budget starts it from zero. With `BUDGET_STORE=memory` each old day keeps a small entry until the proxy restarts (Valkey deletes them a day after the period ends).
 - Changing the agents file needs a **proxy restart**; `TokenBudget` edits on Kubernetes are live.
 - `GET /budgets` and `GET /metrics` have **no login on the proxy itself** — anyone who can reach the proxy can see names and spend (no keys or prompts). Through the front door (`config/edge`) they need the GitHub login; inside the cluster they stay open.
+- The **playground's daily budget is shared**: one visitor can use it up for everyone until 00:00 UTC (its rate limit is per Envoy pod, not per visitor).
 - The front door's **rate limit** counts per Envoy pod and per route, not per agent. Grafana asks for two logins there (GitHub, then its own `admin`).
 - The observability setup is a **demo**: Prometheus and Jaeger keep data only until their pod restarts, the token graphs count since each proxy pod started (the budget numbers in Valkey do not reset), and Grafana has a single `admin` user (random password in a Secret, no anonymous access). Traces are viewed in Jaeger's own UI: Jaeger 2.21+ dropped the API that Grafana's Jaeger plugin uses.
 - Only the **OpenAI-compatible** response format is understood.

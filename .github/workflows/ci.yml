@@ -45,7 +45,7 @@ jobs:
         env:
           VALKEY_ADDR: localhost:6379
       - name: Lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
       - name: Every config/ overlay renders (kustomize)
